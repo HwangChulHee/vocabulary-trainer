@@ -39,3 +39,9 @@ TOEIC > 보카 / RC / LC 필수 어휘 > DAY 또는 Chapter. 교재에 나타난
 ## GitHub 동기화 카탈로그 갱신
 
 최신 원격 HEAD를 가져온 다음 현재 data/sync.encrypted.json과 검증한 배치 카탈로그를 사용한다. 암호화 CLI는 동기화 비밀번호를 표준입력으로 받으며 현재 암호문의 카드·단어장·리뷰·설정 버전·카드 상태를 보존한다. 명령은 npx tsx scripts/encrypt-catalog.ts <배치 카탈로그>이며 결과는 .private/github-sync/sync.encrypted.json에 생성된다. 현재 암호문을 읽을 수 없으면 갱신이 중단된다. 원격에 반영할 때는 data/sync.encrypted.json만 복사해 검증하고 최신 HEAD에 일반 푸시한다. 공개 저장소에 등록하는 암호문은 누구나 내려받을 수 있으므로 비밀번호 강도가 데이터의 기밀성을 결정한다.
+
+### 검증과 암호화 일괄 처리
+
+실제 페이지와 대조한 하나 이상의 배치 JSON을 준비한 뒤, 최신 data/sync.encrypted.json을 기준으로 npx tsx scripts/prepare-import.ts .private/배치.json을 실행한다. 비밀번호는 표준입력으로 전달한다. expectedHeadwords는 인쇄된 표제어 수이고 expected는 품사·의미 분리 후의 항목 수다. 각 항목의 number에는 원본 표제어 번호를 넣고 같은 표제어의 별도 의미에는 같은 번호를 쓴다. 기존 의미는 senseKey로 지정한다. 같은 표제어와 품사에 기존 의미가 정확히 하나이고 의미가 같은 경우 =를 사용할 수 있다. 같은 표제어와 품사의 별도 의미는 !새-의미-키로 명시한다.
+
+도구는 원격 기준 복호화, 표제어 수 및 출처 검사, 안정 ID 병합, 스키마 검사와 암호화 왕복 검증을 수행한다. 기존 카드, 복습 이벤트, 설정과 카드 상태가 유지됐는지도 검사한다. 결과와 페이지별 manifest는 .private/staged-import-* 아래에 생성된다. 보고된 encryptedOutput만 data/sync.encrypted.json에 복사할 수 있다. 푸시 전에 원격 HEAD가 바뀌었으면 새 암호문을 기준으로 다시 실행한다. OCR 판독과 뜻·발음·예문의 검토는 배치 작성 단계에서 수행한다.
