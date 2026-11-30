@@ -5,7 +5,14 @@ import { applySync, canonicalJson, db, mergeCatalog, mergeFlags, snapshot, stabl
 
 const root = 'https://api.github.com/repos/HwangChulHee/vocabulary-trainer'
 class GitError extends Error {
-  constructor(readonly status: number) { super('GitHub 응답 ' + status) }
+  constructor(readonly status: number, rateLimited = false) {
+    super(rateLimited || status === 429 ? 'GitHub 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요.' :
+      status === 401 ? 'GitHub PAT가 유효하지 않거나 만료되었습니다. 다시 로그인하세요. (401)' :
+      status === 403 ? 'GitHub 권한을 확인하세요. PAT에 이 저장소의 Contents: Read and write 권한이 필요합니다. (403)' :
+      status === 404 ? 'GitHub 저장소 또는 데이터에 접근할 수 없습니다. PAT의 저장소 권한을 확인하세요. (404)' :
+      status === 409 || status === 422 ? 'GitHub 변경사항을 저장하지 못했습니다. 다시 동기화하세요. (' + status + ')' :
+      'GitHub 응답 ' + status)
+  }
 }
 export async function restoreFromGitHub(password: string) {
   if (!password) throw new Error('암호화 비밀번호를 입력하세요.')
@@ -19,12 +26,12 @@ export async function restoreFromGitHub(password: string) {
 export function api(token = '', request = fetch) {
   return async function call<T>(path: string, data?: unknown, method = 'POST'): Promise<T> {
     const response = await request(root + path, {
-      method: data === undefined ? 'GET' : method, cache: 'no-store',
+      method: data === undefined ? 'GET' : method, cache: 'no-store', signal: AbortSignal.timeout(15_000),
       headers: { Accept: 'application/vnd.github+json', ...(token ? { Authorization: 'Bearer ' + token } : {}),
         ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
       body: data === undefined ? undefined : JSON.stringify(data)
     })
-    if (!response.ok) throw new GitError(response.status)
+    if (!response.ok) throw new GitError(response.status, response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))
     return response.json() as Promise<T>
   }
 }
@@ -98,7 +105,7 @@ export async function signIn(token: string, password: string) {
   }
 }
 
-let current: { token: string; password: string; request: Promise<void> } | undefined
+let current: { token: string; password: string; request: Promise<SyncResult> } | undefined
 export function synchronize(token: string, password: string) {
   token = token.trim()
   if (!token || !password) return Promise.reject(new Error('PAT와 암호화 비밀번호를 입력하세요.'))
@@ -112,13 +119,25 @@ export function synchronize(token: string, password: string) {
   return current.request
 }
 
-async function sync(token: string, password: string) {
+type SyncResult = { uploadedReviews: number; downloadedReviews: number; downloadedWords: number; committed: boolean }
+
+async function sync(token: string, password: string): Promise<SyncResult> {
   const call = api(token)
   const repo = await call<{permissions?: {push?: boolean}}>('')
   if (repo.permissions?.push === false) throw new Error('GitHub 쓰기 권한을 확인하세요.')
   for (let attempt = 0; attempt < 3; attempt++) {
     const { head, encrypted, flags, data } = await readRemote(call, password)
-    const merged = mergeRemoteData(data, await snapshot())
+    const local = await snapshot()
+    const merged = mergeRemoteData(data, local)
+    const localReviews = new Set(local.reviews.map(event => event.eventId))
+    const localWords = new Set(local.vocabulary.map(word => word.id))
+    const remoteReviews = new Set(data.reviews.map(event => event.eventId))
+    const result = {
+      uploadedReviews: local.reviews.filter(event => !remoteReviews.has(event.eventId)).length,
+      downloadedReviews: data.reviews.filter(event => !localReviews.has(event.eventId)).length,
+      downloadedWords: data.vocabulary.filter(word => !localWords.has(word.id)).length,
+      committed: false
+    }
     const cardIds = new Set(merged.cards.map(c => c.id))
     const mergedFlags = mergeFlags(flags, (await db.flags.toArray()).filter(row => cardIds.has(row.id)))
     if (!encrypted || canonicalJson(merged) !== canonicalJson(data) || canonicalJson(mergedFlags) !== canonicalJson(flags)) {
@@ -129,6 +148,7 @@ async function sync(token: string, password: string) {
       try {
         const ref = await call<{object:{sha:string}}>('/git/refs/heads/main', { sha: commit.sha, force: false }, 'PATCH')
         if (ref.object.sha !== commit.sha) throw new Error('GitHub 커밋 확인 오류')
+        result.committed = true
       } catch (error) {
         if (!(error instanceof GitError) || ![409, 422].includes(error.status) || attempt === 2) throw error
         await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
@@ -136,7 +156,7 @@ async function sync(token: string, password: string) {
       }
     }
     await applySync(merged, mergedFlags)
-    return
+    return result
   }
   throw new Error('동기화 재시도 한도 초과')
 }

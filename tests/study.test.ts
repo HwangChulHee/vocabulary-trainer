@@ -121,7 +121,9 @@ test('expired authentication preserves outbox and stale GitHub HEAD is retried w
     await assert.rejects(synchronize('test-token', password), /401/)
     assert.equal(await db.outbox.count(), 1)
     expired = false
-    await synchronize('test-token', password)
+    assert.deepEqual(await synchronize('test-token', password), {
+      committed: true, uploadedReviews: 1, downloadedReviews: 1, downloadedWords: 0
+    })
     assert.equal(trees, 2)
     assert.equal(await db.outbox.count(), 0)
     assert.equal((await snapshot()).reviews.length, 2)
@@ -158,7 +160,9 @@ test('a fresh device pulls encrypted decks, cards, review history and flags with
     assert.equal((await snapshot()).cards.length, 0)
     await assert.rejects(synchronize('test-token', 'wrong-password'), /암호화 비밀번호/)
     assert.equal((await snapshot()).cards.length, 0)
-    await synchronize('test-token', password)
+    assert.deepEqual(await synchronize('test-token', password), {
+      committed: false, uploadedReviews: 0, downloadedReviews: 1, downloadedWords: 1
+    })
     const pulled = await snapshot()
     assert.deepEqual(pulled.decks, data.decks)
     assert.deepEqual(pulled.vocabulary, data.vocabulary)

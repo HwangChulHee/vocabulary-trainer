@@ -4,7 +4,7 @@ import { State } from 'ts-fsrs'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Grade, type Review, type Vocabulary } from './model'
 import { activeRates, advance, available, grades, interval, queue, replay, studyDay } from './scheduler'
 import { append, db, defaults, deviceId, editWord, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
-import { restoreFromGitHub, signIn, synchronize } from './sync'
+import { signIn, synchronize } from './sync'
 import './styles.css'
 
 const pages = { home: '홈', words: '단어장', stats: '통계', settings: '설정' }
@@ -118,6 +118,9 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const [revealed, setRevealed] = useState(false)
   const [last, setLast] = useState<Extract<Review, {type:'rate'}>>()
   const [busy, setBusy] = useState(false)
+  const [syncStatus, setSyncStatus] = useState('')
+  const [syncing, setSyncing] = useState(false)
+  const syncInProgress = useRef(false)
   const writeInProgress = useRef(false)
   const [message, setMessage] = useState('')
   const [progress, setProgress] = useState({ pending: 0, last: '' })
@@ -139,9 +142,33 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     finally { writeInProgress.current = false; setBusy(false) }
   }
   async function sync() {
-    await synchronize(connection.token, connection.password)
-    setMessage('동기화 완료')
-    await refresh()
+    if (syncInProgress.current) return
+    if (!navigator.onLine) {
+      setSyncStatus('오프라인입니다. 연결되면 다시 동기화합니다.')
+      return
+    }
+    syncInProgress.current = true
+    setSyncing(true)
+    setSyncStatus('')
+    try {
+      const result = await synchronize(connection.token, connection.password)
+      await refresh()
+      const counts = [
+        result.downloadedWords ? '어휘 ' + result.downloadedWords + '개 가져옴' : '',
+        result.downloadedReviews ? '복습 기록 ' + result.downloadedReviews + '건 가져옴' : '',
+        result.uploadedReviews ? '복습 기록 ' + result.uploadedReviews + '건 저장' : ''
+      ].filter(Boolean)
+      setSyncStatus(counts.length ? counts.join(' · ') :
+        result.committed ? '변경사항을 GitHub에 저장했습니다.' : '동기화했습니다. 새 어휘나 복습 기록이 없습니다.')
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '동기화에 실패했습니다.'
+      setSyncStatus(error instanceof DOMException && error.name === 'TimeoutError'
+        ? 'GitHub 응답이 지연되고 있습니다. 잠시 후 다시 시도하세요.' :
+        error instanceof TypeError ? 'GitHub에 연결할 수 없습니다. 인터넷 연결을 확인한 뒤 다시 시도하세요.' : message)
+    } finally {
+      syncInProgress.current = false
+      setSyncing(false)
+    }
   }
   useEffect(() => {
     void refresh().catch(error => setMessage(String(error)))
@@ -152,7 +179,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = prefs.theme }, [prefs.theme])
   useEffect(() => {
-    const attempt = () => { if (navigator.onLine) void sync().catch(e => setMessage(e.message)) }
+    const attempt = () => { if (navigator.onLine) void sync() }
     const timer = setInterval(attempt, 300_000)
     addEventListener('online', attempt)
     addEventListener('focus', attempt)
@@ -174,7 +201,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     setSession(ids ?? (nextMode === 'scheduled' ? due.ids : pool.filter(c => nextMode === 'free' || missed.get(c.id) === 1).map(c => c.id)))
   }
   const step = () => { setSession(old => old.slice(1)); setRevealed(false) }
-  const end = () => { setSession([]); setRevealed(false); void run(sync) }
+  const end = () => { setSession([]); setRevealed(false); void sync() }
   async function rate(rating: Grade) {
     if (!card || !revealed) return
     await run(async () => {
@@ -326,13 +353,10 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
           <section className="panel"><h2>GitHub 동기화</h2>
             <p>저장 대기 {progress.pending}건 · 최근 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
             <div className="actions">
-              <button disabled={busy} onClick={() => void run(async () => {
-                await restoreFromGitHub(connection.password)
-                setMessage('GitHub 데이터 복구 완료')
-              })}>GitHub에서 다시 가져오기</button>
-              <button className="primary" disabled={busy} onClick={() => void run(sync)}>GitHub에 저장 및 동기화</button>
-              <button disabled={busy} onClick={onLogout}>로그아웃</button>
+              <button className="primary" disabled={busy || syncing} onClick={() => void sync()}>{syncing ? '동기화 중…' : '동기화'}</button>
+              <button disabled={busy || syncing} onClick={onLogout}>로그아웃</button>
             </div>
+            <p role="status">{syncStatus}</p>
           </section>
         </>}
       </>}
