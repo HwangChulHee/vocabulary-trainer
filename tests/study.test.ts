@@ -1,0 +1,127 @@
+import 'fake-indexeddb/auto'
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createEmptyCard, State } from 'ts-fsrs'
+import { defaultConfig, type Backup, type Review } from '../src/model'
+import { advance, replay, queue, studyDay } from '../src/scheduler'
+import { append, db, defaults, importData, snapshot, TrainerDB } from '../src/storage'
+import { mergeRemoteReviews, reviewPath, synchronize } from '../src/sync'
+
+const date = new Date('2026-03-10T00:00:00.000Z')
+const at = date.toISOString()
+const vocabularyId = crypto.randomUUID()
+const cardId = crypto.randomUUID()
+const deckId = crypto.randomUUID()
+const data: Backup = { schemaVersion: 1, vocabulary: [{
+  id: vocabularyId, schemaVersion: 1, text: 'lantern', normalizedText: 'lantern', type: 'word', partOfSpeech: '명사',
+  senseKey: 'portable-light', pronunciation: { ko: '랜턴', segments: ['랜','턴'], stressIndices: [0], locale: 'en-US' },
+  meanings: ['휴대용 등'], examples: [{ en: 'Nina hung a lantern by the gate.', ko: '니나는 문 옆에 등불을 걸었다.' }],
+  relations: [], collocations: [], notes: '', tags: [], sources: [], createdAt: at, updatedAt: at, status: 'active'
+}], cards: [{ id: cardId, vocabularyId, direction: 'en_ko', status: 'active', createdAt: at }],
+  decks: [{ id: deckId, parentId: null, name: 'Fixture', sortOrder: 0, cardIds: [cardId] },
+    { id: crypto.randomUUID(), parentId: deckId, name: 'Child', sortOrder: 0, cardIds: [cardId] }],
+  reviews: [], configs: [defaultConfig] }
+const event = { eventId: crypto.randomUUID(), deviceId: crypto.randomUUID(), cardId, reviewedAt: at,
+  configVersion: 'default', schedulerVersion: '5.4.2', type: 'rate', rating: 3, mode: 'scheduled' } as const
+
+test('FSRS steps, graduation and relearning', () => {
+  const initial = createEmptyCard(date)
+  assert.equal(advance(initial, 1, date, defaultConfig).due.getTime() - date.getTime(), 60_000)
+  const learning = advance(initial, 3, date, defaultConfig)
+  assert.equal(learning.due.getTime() - date.getTime(), 600_000)
+  assert.equal(learning.state, State.Learning)
+  const graduated = advance(learning, 3, learning.due, defaultConfig)
+  assert.equal(graduated.state, State.Review)
+  const relearning = advance(graduated, 1, graduated.due, defaultConfig)
+  assert.equal(relearning.state, State.Relearning)
+  assert.equal(relearning.due.getTime() - graduated.due.getTime(), 600_000)
+})
+
+test('custom mode and undo leave the schedule untouched', () => {
+  const custom: Review = { ...event, eventId: crypto.randomUUID(), mode: 'custom' }
+  const { rating, ...rest } = event
+  assert.equal(rating, 3)
+  const undo: Review = { ...rest, type: 'undo', eventId: crypto.randomUUID(), reviewedAt: '2026-03-10T00:00:01.000Z', targetEventId: event.eventId }
+  assert.equal(replay({ ...data, reviews: [undo, custom, event] }).get(cardId)?.state, State.New)
+  assert.deepEqual(queue(data, [], deckId, defaults, date).ids, [cardId])
+  assert.equal(studyDay('2026-03-09T18:59:59.000Z'), '2026-03-09')
+  assert.equal(studyDay('2026-03-09T19:00:00.000Z'), '2026-03-10')
+})
+
+test('offline event and outbox survive reopen, invalid event rolls back', async () => {
+  const name = 'trainer-' + crypto.randomUUID()
+  const database = new TrainerDB(name)
+  await importData(data, false, database)
+  await append(event, defaultConfig, database)
+  await assert.rejects(append({ ...event, eventId: crypto.randomUUID(), cardId: crypto.randomUUID() }, defaultConfig, database))
+  database.close()
+  const reopened = new TrainerDB(name)
+  assert.deepEqual((await snapshot(reopened)).reviews, [event])
+  assert.deepEqual(await reopened.outbox.toArray(), [{eventId: event.eventId}])
+  await reopened.delete()
+})
+
+test('two devices preserve concurrent reviews and deduplicate acknowledged events', () => {
+  const other = { ...event, eventId: crypto.randomUUID(), deviceId: crypto.randomUUID(), rating: 2 as const }
+  const remote = { ...data, reviews: [event] }
+  const local = { ...data, reviews: [event, other] }
+  const pending = new Set([event.eventId, other.eventId])
+  const merged = mergeRemoteReviews(remote, local, pending)
+  assert.equal(merged.reviews.length, 2)
+  assert.deepEqual(replay(merged), replay({ ...merged, reviews: [...merged.reviews].reverse() }))
+  assert.throws(() => mergeRemoteReviews(remote, { ...local, reviews: [{ ...event, rating: 1 }] }, pending), /동일 ID/)
+  assert.deepEqual(mergeRemoteReviews({ ...data, vocabulary: [], cards: [], decks: [] },local,pending).reviews, [])
+})
+
+test('expired authentication preserves outbox and stale GitHub HEAD is retried without force', async t => {
+  await importData(data)
+  await append(event, defaultConfig)
+  let expired = true
+  let attempts = 0
+  let trees = 0
+  const other = { ...event, eventId: crypto.randomUUID(), deviceId: crypto.randomUUID(), rating: 2 as const }
+  const blob = (value: unknown) => ({ encoding: 'base64', content: Buffer.from(JSON.stringify(value)).toString('base64') })
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const path = new URL(url).pathname.split('/vocabulary-trainer')[1]
+    if (expired) return new Response(null, { status: 401 })
+    if (path === '') return Response.json({ permissions: { push: true } })
+    if (path === '/git/ref/heads/main') return Response.json({ object: { sha: 'head-' + attempts } })
+    if (options.method === 'GET' && path.startsWith('/git/commits/')) {
+      return Response.json({ sha: 'head-' + attempts, tree: { sha: 'tree-' + attempts } })
+    }
+    const { schemaVersion, vocabulary, cards, decks } = data
+    if (path === '/git/blobs/catalog') return Response.json(blob({ schemaVersion, vocabulary, cards, decks }))
+    if (path === '/git/blobs/reviews') return Response.json(blob({ schemaVersion, records: [other] }))
+    if (options.method === 'GET' && path.startsWith('/git/trees/')) {
+      return Response.json({ truncated: false, tree: [{ path: 'data/catalog.json', sha: 'catalog', type: 'blob' },
+        ...(attempts ? [{ path: reviewPath(other), sha: 'reviews', type: 'blob' }] : [])] })
+    }
+    const payload = JSON.parse(String(options.body))
+    if (path === '/git/trees') {
+      assert.equal(payload.base_tree, 'tree-' + attempts)
+      const records = JSON.parse(payload.tree[0].content).records
+      assert.equal(records.length, attempts + 1)
+      trees++
+      return Response.json({ sha: 'new-tree' })
+    }
+    if (path === '/git/commits') {
+      assert.deepEqual(payload.parents, ['head-' + attempts])
+      return Response.json({ sha: 'new-head' })
+    }
+    assert.equal(path, '/git/refs/heads/main')
+    assert.equal(options.method, 'PATCH')
+    assert.equal(payload.force, false)
+    return attempts++ ? Response.json({ object: { sha: 'new-head' } }) : new Response(null, { status: 422 })
+  })
+  try {
+    await assert.rejects(synchronize('test-token', true), /401/)
+    assert.equal(await db.outbox.count(), 1)
+    expired = false
+    await synchronize('test-token', true)
+    assert.equal(trees, 2)
+    assert.equal(await db.outbox.count(), 0)
+    assert.equal((await snapshot()).reviews.length, 2)
+  } finally {
+    await db.delete()
+  }
+})

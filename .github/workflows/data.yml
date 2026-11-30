@@ -1,0 +1,19 @@
+name: Validate data
+on:
+  push:
+    paths: ['data/**', 'schemas/**', 'src/model.ts', '.github/workflows/data.yml']
+  pull_request:
+    paths: ['data/**', 'schemas/**', 'src/model.ts', '.github/workflows/data.yml']
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run validate
