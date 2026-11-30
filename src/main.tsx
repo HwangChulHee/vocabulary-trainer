@@ -257,20 +257,27 @@ function App() {
             </details>
           </section>
           <section className="panel"><h2>GitHub 동기화</h2>
-            <p>비밀번호만 입력하면 GitHub에 저장된 어휘와 학습 기록을 복구할 수 있습니다. 변경사항을 GitHub에 저장하려면 PAT도 입력하세요.</p>
-            <label>GitHub PAT (양방향 동기화용)<input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value.trim())}/></label>
-            <p>대기 {progress.pending}건 · 마지막 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
             <label>암호화 비밀번호<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)}/></label>
-            <div className="actions"><button disabled={!password || busy} onClick={() => void run(async () => {
-              await restoreFromGitHub(password)
-              setMessage('GitHub 데이터 복구 완료')
-            })}>비밀번호로 복구</button>
-            <button disabled={!token || !password || busy} onClick={() => void run(async () => {
-              await sync({ token, password })
-              setConnection({ token, password })
-            })}>지금 동기화</button>{connection && <button onClick={() => {
-              setConnection(undefined); setToken(''); setPassword('')
-            }}>연결 해제</button>}</div>
+            <div className="sync-option">
+              <h3>GitHub에서 읽기</h3>
+              <p>비밀번호만으로 저장된 어휘와 학습 기록을 가져옵니다.</p>
+              <div className="actions"><button className="primary" disabled={!password || busy} onClick={() => void run(async () => {
+                await restoreFromGitHub(password)
+                setMessage('GitHub 데이터 복구 완료')
+              })}>비밀번호로 복구</button></div>
+            </div>
+            <details className="sync-option">
+              <summary>GitHub에 쓰기 · PAT 필요{connection && ' · 연결됨'}</summary>
+              <p>변경사항을 GitHub에 저장하려면 PAT를 입력하세요. 연결 중에는 자동으로 동기화합니다.</p>
+              <label>GitHub PAT<input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value.trim())}/></label>
+              <div className="actions"><button disabled={!token || !password || busy} onClick={() => void run(async () => {
+                await sync({ token, password })
+                setConnection({ token, password })
+              })}>GitHub에 저장 및 동기화</button>{connection && <button onClick={() => {
+                setConnection(undefined); setToken(''); setPassword('')
+              }}>연결 해제</button>}</div>
+            </details>
+            <p>저장 대기 {progress.pending}건 · 최근 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
           </section>
         </>}
       </>}
