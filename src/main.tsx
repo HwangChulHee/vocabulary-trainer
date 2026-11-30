@@ -4,7 +4,7 @@ import { State } from 'ts-fsrs'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Grade, type Review, type Vocabulary } from './model'
 import { activeRates, advance, available, grades, interval, queue, replay, studyDay } from './scheduler'
 import { append, db, defaults, deviceId, editWord, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
-import { synchronize } from './sync'
+import { restoreFromGitHub, synchronize } from './sync'
 import './styles.css'
 
 const pages = { home: '홈', words: '단어장', stats: '통계', settings: '설정' }
@@ -257,11 +257,15 @@ function App() {
             </details>
           </section>
           <section className="panel"><h2>GitHub 동기화</h2>
-            <p>GitHub에 어휘와 학습 기록을 암호화해 동기화합니다. 모든 기기에서 동일한 비밀번호를 사용하세요.</p>
-            <label>세션용 PAT<input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value.trim())}/></label>
+            <p>비밀번호만 입력하면 GitHub에 저장된 어휘와 학습 기록을 복구할 수 있습니다. 변경사항을 GitHub에 저장하려면 PAT도 입력하세요.</p>
+            <label>GitHub PAT (양방향 동기화용)<input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value.trim())}/></label>
             <p>대기 {progress.pending}건 · 마지막 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
             <label>암호화 비밀번호<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)}/></label>
-            <div className="actions"><button disabled={!token || !password || busy} onClick={() => void run(async () => {
+            <div className="actions"><button disabled={!password || busy} onClick={() => void run(async () => {
+              await restoreFromGitHub(password)
+              setMessage('GitHub 데이터 복구 완료')
+            })}>비밀번호로 복구</button>
+            <button disabled={!token || !password || busy} onClick={() => void run(async () => {
               await sync({ token, password })
               setConnection({ token, password })
             })}>지금 동기화</button>{connection && <button onClick={() => {

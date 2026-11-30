@@ -5,7 +5,7 @@ import { createEmptyCard, State } from 'ts-fsrs'
 import { defaultConfig, type Backup, type Review } from '../src/model'
 import { advance, replay, queue, studyDay } from '../src/scheduler'
 import { append, db, defaults, importData, snapshot, TrainerDB } from '../src/storage'
-import { mergeRemoteData, reviewPath, synchronize } from '../src/sync'
+import { mergeRemoteData, restoreFromGitHub, reviewPath, synchronize } from '../src/sync'
 import { decryptSync, encryptSync, encryptedPath } from '../src/encryption'
 
 const date = new Date('2026-03-10T00:00:00.000Z')
@@ -167,6 +167,35 @@ test('a fresh device pulls encrypted decks, cards, review history and flags with
     assert.deepEqual(await db.flags.toArray(), flags)
     assert.equal(replay(pulled).get(cardId)?.state, State.Learning)
     assert.equal(await db.outbox.count(), 0)
+  } finally {
+    await db.delete()
+  }
+})
+
+test('password-only restore uses an anonymous read and keeps pending local reviews', async t => {
+  const password = 'example-recovery-password'
+  const pending = { ...event, eventId: crypto.randomUUID(), deviceId: crypto.randomUUID() }
+  const flags = [{ id: cardId, bookmarked: true }]
+  const encrypted = await encryptSync({ ...data, reviews: [event] }, flags, password)
+  const request = t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.match(url, /^https:\/\/raw\.githubusercontent\.com\/.+\/main\/data\/sync\.encrypted\.json$/)
+    assert.equal(options.credentials, 'omit')
+    assert.equal(options.headers, undefined)
+    assert.equal(options.method, undefined)
+    return Response.json(encrypted)
+  })
+  await db.open()
+  try {
+    await importData(data)
+    await append(pending, defaultConfig)
+    await assert.rejects(restoreFromGitHub('wrong password'), /암호화 비밀번호/)
+    await restoreFromGitHub(password)
+    assert.deepEqual(new Set((await snapshot()).reviews), new Set([event, pending]))
+    assert.deepEqual(await db.flags.toArray(), flags)
+    assert.deepEqual(await db.outbox.toArray(), [{ eventId: pending.eventId }])
+    assert.equal(request.mock.callCount(), 2)
+    await assert.rejects(synchronize('토큰 값', password), /PAT 입력란/)
+    assert.equal(request.mock.callCount(), 2)
   } finally {
     await db.delete()
   }

@@ -8,7 +8,7 @@ function offline(): Plugin {
   return {
     name: 'trainer-offline', apply: 'build', enforce: 'post',
     transformIndexHtml: { order: 'pre', handler: html => html.replace('<meta name="theme-color"',
-      "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; connect-src 'self' https://api.github.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'\"><meta name=\"theme-color\"") },
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; connect-src 'self' https://api.github.com https://raw.githubusercontent.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'\"><meta name=\"theme-color\"") },
     generateBundle(_options, bundle) {
       const worker = readFileSync('scripts/sw.js', 'utf8')
       const entries = [...new Set(['index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', ...Object.keys(bundle)])]

@@ -7,6 +7,15 @@ const root = 'https://api.github.com/repos/HwangChulHee/vocabulary-trainer'
 class GitError extends Error {
   constructor(readonly status: number) { super('GitHub 응답 ' + status) }
 }
+export async function restoreFromGitHub(password: string) {
+  if (!password) throw new Error('암호화 비밀번호를 입력하세요.')
+  const url = 'https://raw.githubusercontent.com/HwangChulHee/vocabulary-trainer/main/' + encryptedPath
+  const response = await fetch(url, { cache: 'no-store', credentials: 'omit' })
+  if (!response.ok) throw new GitError(response.status)
+  const { data, flags } = await decryptSync(await response.json(), password)
+  await applySync(data, flags)
+}
+
 export function api(token = '', request = fetch) {
   return async function call<T>(path: string, data?: unknown, method = 'POST'): Promise<T> {
     const response = await request(root + path, {
@@ -72,7 +81,11 @@ export function mergeRemoteData(remote: Backup, local: Backup) {
 
 let current: { token: string; password: string; request: Promise<void> } | undefined
 export function synchronize(token: string, password: string) {
+  token = token.trim()
   if (!token || !password) return Promise.reject(new Error('PAT와 암호화 비밀번호를 입력하세요.'))
+  if (!/^[A-Za-z0-9_-]+$/.test(token)) {
+    return Promise.reject(new Error('PAT 입력란에는 GitHub에서 복사한 토큰 값만 붙여넣으세요.'))
+  }
   if (current && (current.token !== token || current.password !== password)) {
     return Promise.reject(new Error('진행 중인 동기화가 끝난 뒤 다시 시도하세요.'))
   }
