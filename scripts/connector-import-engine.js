@@ -1,6 +1,7 @@
 // Connector-only fallback for environments without Web Crypto. No credentials or vocabulary included.
 // Supply a PBKDF2-SHA256 (600000) key and fresh CSPRNG salt/IV from a trusted runtime.
 // Prefer src/encryption.ts when Web Crypto is available. Input rows: text|pos|sense|meaning|pron|en|ko. '=' explicit single-sense reuse, '!' explicit distinct sense.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- Called by the connector after loading this script.
 function makeEngine(){
 const ab="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";function dec(s){let v=0,n=0,j=0;const o=new Uint8Array(Math.floor(s.length*6/8));for(const c of s){v=(v<<6)|ab.indexOf(c);n+=6;if(n>=8){n-=8;o[j++]=(v>>n)&255}}return o}function enc(b){let v=0,n=0,s="";for(const c of b){v=(v<<8)|c;n+=8;while(n>=6){n-=6;s+=ab[(v>>n)&63]}}if(n)s+=ab[(v<<(6-n))&63];return s}
 const hex=s=>Uint8Array.from(s.match(/../g),x=>parseInt(x,16));const utf=s=>Uint8Array.from(unescape(encodeURIComponent(s)),c=>c.charCodeAt(0));function str(b){let s="";for(let i=0;i<b.length;i+=8192)s+=String.fromCharCode(...b.subarray(i,i+8192));return decodeURIComponent(escape(s))}
