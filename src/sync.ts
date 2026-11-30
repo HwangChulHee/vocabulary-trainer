@@ -1,5 +1,7 @@
+import { decryptSync, encryptSync, encryptedPath } from './encryption'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Review } from './model'
-import { db, importData, snapshot, stableUnion } from './storage'
+import { z } from 'zod'
+import { applySync, canonicalJson, db, mergeCatalog, mergeFlags, snapshot, stableUnion } from './storage'
 
 const root = 'https://api.github.com/repos/HwangChulHee/vocabulary-trainer'
 class GitError extends Error {
@@ -21,7 +23,12 @@ type Tree = { sha: string; truncated: boolean; tree: { path: string; sha: string
 type Commit = { sha: string; tree: { sha: string } }
 type Call = ReturnType<typeof api>
 
-async function readRemote(call: Call) {
+const flagsFile = z.strictObject({ schemaVersion: z.literal(1), records: z.array(z.strictObject({
+  id: z.uuid(), suspended: z.boolean().optional(), bookmarked: z.boolean().optional(),
+  updatedAt: z.iso.datetime({ precision: 3 }).optional()
+})) })
+
+async function readRemote(call: Call, password: string) {
   const { object } = await call<{object:{sha:string}}>('/git/ref/heads/main')
   const head = await call<Commit>('/git/commits/' + object.sha)
   const tree = await call<Tree>('/git/trees/' + head.tree.sha + '?recursive=1')
@@ -32,6 +39,7 @@ async function readRemote(call: Call) {
     if (content.encoding !== 'base64') throw new Error('지원하지 않는 GitHub 파일 인코딩입니다.')
     return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(content.content), c => c.charCodeAt(0))))
   }
+  if (paths.has(encryptedPath)) return { head, encrypted: true, ...await decryptSync(await read(encryptedPath), password) }
   const catalog = paths.has('data/catalog.json') ? validateCatalog(await read('data/catalog.json')) : emptyCatalog
   const reviews: unknown[] = []
   const reviewPaths = [...paths.keys()].filter(path => /^data\/reviews\/\d{4}\/\d{2}\/\d{2}\.json$/.test(path))
@@ -45,47 +53,47 @@ async function readRemote(call: Call) {
     reviews.push(...batch.flat())
   }
   const configs = paths.has('data/settings.json') ? await read('data/settings.json') : [defaultConfig]
-  return { head, data: validateBackup({ ...catalog, reviews, configs }) }
+  const flags = paths.has('data/card-flags.json') ? flagsFile.parse(await read('data/card-flags.json')).records : []
+  const cardIds = new Set(catalog.cards.map(c => c.id))
+  if (new Set(flags.map(row => row.id)).size !== flags.length || flags.some(row => !cardIds.has(row.id))) {
+    throw new Error('카드 상태 참조 오류')
+  }
+  return { head, encrypted: false, flags, data: validateBackup({ ...catalog, reviews, configs }) }
 }
 export const reviewPath = (event: Review) => 'data/reviews/' + event.reviewedAt.slice(0, 10).replaceAll('-', '/') + '.json'
 
-export async function pullCatalog() {
-  const { data } = await readRemote(api())
-  const { schemaVersion, vocabulary, cards, decks } = data
-  await importData({ schemaVersion, vocabulary, cards, decks }, false)
+export function mergeRemoteData(remote: Backup, local: Backup) {
+  return validateBackup({
+    ...mergeCatalog(remote, local, true),
+    reviews: stableUnion(remote.reviews, local.reviews, e => e.eventId),
+    configs: stableUnion(remote.configs, local.configs, c => c.id)
+  })
 }
 
-export function mergeRemoteReviews(remote: Backup, local: Backup, pending: Set<string>) {
-  const cardIds = new Set(remote.cards.map(card => card.id))
-  const upload = local.reviews.filter(event => pending.has(event.eventId) && cardIds.has(event.cardId))
-  const usedConfigs = new Set(upload.map(event => event.configVersion))
-  return validateBackup({ ...remote, reviews: stableUnion(remote.reviews, upload, e => e.eventId),
-    configs: stableUnion(remote.configs, local.configs.filter(c => usedConfigs.has(c.id)), c => c.id) })
+let current: { token: string; password: string; request: Promise<void> } | undefined
+export function synchronize(token: string, password: string) {
+  if (!token || !password) return Promise.reject(new Error('PAT와 암호화 비밀번호를 입력하세요.'))
+  if (current && (current.token !== token || current.password !== password)) {
+    return Promise.reject(new Error('진행 중인 동기화가 끝난 뒤 다시 시도하세요.'))
+  }
+  current ??= { token, password, request: sync(token, password).finally(() => { current = undefined }) }
+  return current.request
 }
-let current: Promise<string> | undefined
-export function synchronize(token: string, consent: boolean) {
-  if (!consent || !token) return Promise.reject(new Error('PAT와 공개 저장 동의가 필요합니다.'))
-  current ??= sync(token).finally(() => { current = undefined })
-  return current
-}
-async function sync(token: string) {
+
+async function sync(token: string, password: string) {
   const call = api(token)
   const repo = await call<{permissions?: {push?: boolean}}>('')
   if (repo.permissions?.push === false) throw new Error('GitHub 쓰기 권한을 확인하세요.')
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { head, data } = await readRemote(call)
-    const pending = new Set((await db.outbox.toArray()).map(row => row.eventId))
-    const local = await snapshot()
-    const merged = mergeRemoteReviews(data, local, pending)
-    const remoteEvents = new Set(data.reviews.map(e => e.eventId))
-    const paths = new Set(merged.reviews.filter(e => !remoteEvents.has(e.eventId)).map(reviewPath))
-    if (paths.size) {
-      const tree = [...paths].map(path => ({ path, mode: '100644', type: 'blob',
-        content: JSON.stringify({ schemaVersion: 1, records: merged.reviews.filter(e => reviewPath(e) === path) }, null, 2) + '\n' }))
-      if (merged.configs.length !== data.configs.length) tree.push({ path: 'data/settings.json',
-        mode: '100644', type: 'blob', content: JSON.stringify(merged.configs, null, 2) + '\n' })
+    const { head, encrypted, flags, data } = await readRemote(call, password)
+    const merged = mergeRemoteData(data, await snapshot())
+    const cardIds = new Set(merged.cards.map(c => c.id))
+    const mergedFlags = mergeFlags(flags, (await db.flags.toArray()).filter(row => cardIds.has(row.id)))
+    if (!encrypted || canonicalJson(merged) !== canonicalJson(data) || canonicalJson(mergedFlags) !== canonicalJson(flags)) {
+      const payload = await encryptSync(merged, mergedFlags, password)
+      const tree = [{ path: encryptedPath, mode: '100644', type: 'blob', content: JSON.stringify(payload) + '\n' }]
       const next = await call<{sha:string}>('/git/trees', { base_tree: head.tree.sha, tree })
-      const commit = await call<Commit>('/git/commits', { message: 'Sync vocabulary review events', tree: next.sha, parents: [head.sha] })
+      const commit = await call<Commit>('/git/commits', { message: 'Sync encrypted vocabulary and study data', tree: next.sha, parents: [head.sha] })
       try {
         const ref = await call<{object:{sha:string}}>('/git/refs/heads/main', { sha: commit.sha, force: false }, 'PATCH')
         if (ref.object.sha !== commit.sha) throw new Error('GitHub 커밋 확인 오류')
@@ -95,11 +103,8 @@ async function sync(token: string) {
         continue
       }
     }
-    await importData(merged, false)
-    await db.outbox.bulkDelete(merged.reviews.map(e => e.eventId))
-    const success = new Date().toISOString()
-    await db.meta.put({ id: 'last-sync', value: success })
-    return success
+    await applySync(merged, mergedFlags)
+    return
   }
   throw new Error('동기화 재시도 한도 초과')
 }

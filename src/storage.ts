@@ -1,7 +1,7 @@
 import Dexie, { type EntityTable } from 'dexie'
 import { defaultConfig, emptyCatalog, normalize, validateBackup, type Backup, type Catalog, type Config, type Review } from './model'
 
-export type Flags = { id: string; suspended?: boolean; bookmarked?: boolean }
+export type Flags = { id: string; suspended?: boolean; bookmarked?: boolean; updatedAt?: string }
 export type Preferences = { id: 'preferences'; retention: number; newLimit: number; reviewLimit: number;
   theme: 'light'|'dark'|'system'; pronunciation: boolean; examples: boolean }
 
@@ -26,7 +26,7 @@ export class TrainerDB extends Dexie {
 
 export const db = new TrainerDB()
 
-function canonicalJson(value: unknown): string {
+export function canonicalJson(value: unknown): string {
   return JSON.stringify(value, (_key, item: unknown) => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return item
     return Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b)))
@@ -47,7 +47,7 @@ export function stableUnion<T>(first: T[], second: T[], key: (row: T) => string,
   return [...merged.values()]
 }
 
-export function mergeCatalog(a: Catalog, b: Catalog): Catalog {
+export function mergeCatalog(a: Catalog, b: Catalog, preferFirst = false): Catalog {
   return {
     schemaVersion: 1,
     vocabulary: stableUnion(a.vocabulary, b.vocabulary, w => w.id, (old, next) => {
@@ -61,9 +61,15 @@ export function mergeCatalog(a: Catalog, b: Catalog): Catalog {
       return { ...(old.updatedAt > next.updatedAt ? old : next),
         sources: stableUnion(old.sources, next.sources, canonicalJson) }
     }),
-    cards: stableUnion(a.cards, b.cards, c => c.id),
+    cards: stableUnion(a.cards, b.cards, c => c.id, (old, next) => {
+      if (old.vocabularyId !== next.vocabularyId || old.direction !== next.direction ||
+          old.createdAt !== next.createdAt || (!preferFirst && old.status !== next.status)) {
+        throw new Error('카드 수정 충돌: ' + old.id)
+      }
+      return old
+    }),
     decks: stableUnion(a.decks, b.decks, d => d.id, (old, next) => {
-      if (old.name !== next.name || old.parentId !== next.parentId || old.sortOrder !== next.sortOrder) {
+      if (!preferFirst && (old.name !== next.name || old.parentId !== next.parentId || old.sortOrder !== next.sortOrder)) {
         throw new Error('단어장 수정 충돌: ' + old.name)
       }
       return { ...old, cardIds: [...new Set([...old.cardIds, ...next.cardIds])] }
@@ -124,5 +130,33 @@ export async function editWord(id: string, text: string, meanings: string[]) {
     } : word)
     validateBackup({ ...catalog, vocabulary, reviews: [], configs: [defaultConfig] })
     await db.collections.put({ ...catalog, vocabulary, id: collectionId })
+  })
+}
+
+export function mergeFlags(remote: Flags[], local: Flags[]) {
+  return stableUnion(remote, local, row => row.id, (first, second) =>
+    (second.updatedAt ?? '') > (first.updatedAt ?? '') ? second : first)
+}
+
+export async function updateFlags(id: string, patch: Pick<Flags, 'suspended' | 'bookmarked'>) {
+  await db.transaction('rw', db.flags, async () => {
+    const previous = await db.flags.get(id)
+    await db.flags.put({ ...previous, ...patch, id, updatedAt: new Date().toISOString() })
+  })
+}
+
+export async function applySync(remote: Backup, remoteFlags: Flags[]) {
+  await db.transaction('rw', [db.collections, db.reviews, db.configs, db.outbox, db.flags, db.meta], async () => {
+    const local = await snapshot()
+    const merged = validateBackup({ ...mergeCatalog(remote, local, true),
+      reviews: stableUnion(remote.reviews, local.reviews, e => e.eventId),
+      configs: stableUnion(remote.configs, local.configs, c => c.id) })
+    const { reviews, configs, ...collection } = merged
+    await db.collections.put({ ...collection, id: 'local' })
+    await db.reviews.bulkPut(reviews)
+    await db.configs.bulkPut(configs)
+    await db.flags.bulkPut(mergeFlags(remoteFlags, await db.flags.toArray()))
+    await db.outbox.bulkDelete(remote.reviews.map(e => e.eventId))
+    await db.meta.put({ id: 'last-sync', value: new Date().toISOString() })
   })
 }

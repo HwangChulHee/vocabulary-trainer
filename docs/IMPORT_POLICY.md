@@ -28,4 +28,8 @@ TOEIC > 보카 / RC / LC 필수 어휘 > DAY 또는 Chapter. 교재에 나타난
     npx tsx scripts/import-batch.ts .private/lc-day-03.json .private/catalog.json
     npm run validate -- .private/catalog.json
 
-배치별 manifest에서 완료 페이지와 신규·병합·검토 정보를 확인한다. 추가어휘의 다음 시작 페이지는 .private/lc-progress.json에 기록한다. 공개 등록은 권리가 확인된 항목에 한해 data/catalog.json의 기존 ID와 자료를 유지하여 수정하고 npm run validate를 실행한다.
+배치별 manifest에서 완료 페이지와 신규·병합·검토 정보를 확인한다. 추가어휘의 다음 시작 페이지는 .private/lc-progress.json에 기록한다. data/catalog.json은 기존 평문 호환 입력이다. 교재에서 추출한 카탈로그의 동기화에는 아래 암호화 형식을 사용한다.
+
+## GitHub 동기화 카탈로그 갱신
+
+최신 원격 HEAD를 가져온 다음 현재 data/sync.encrypted.json과 검증한 배치 카탈로그를 사용한다. 암호화 CLI는 동기화 비밀번호를 표준입력으로 받으며 현재 암호문의 카드·단어장·리뷰·설정 버전·카드 상태를 보존한다. 명령은 npx tsx scripts/encrypt-catalog.ts <배치 카탈로그>이며 결과는 .private/github-sync/sync.encrypted.json에 생성된다. 현재 암호문을 읽을 수 없으면 갱신이 중단된다. 원격에 반영할 때는 data/sync.encrypted.json만 복사해 검증하고 최신 HEAD에 일반 푸시한다. 공개 저장소에 등록하는 암호문은 누구나 내려받을 수 있으므로 비밀번호 강도가 데이터의 기밀성을 결정한다.

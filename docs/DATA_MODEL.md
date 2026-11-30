@@ -33,4 +33,8 @@ data/vocabulary/a.json 등 표제어 첫 문자 기준(기타 other.json), data/
 
 ## 구현 파일 형식
 
-카탈로그는 data/catalog.json의 schemaVersion, vocabulary, cards, decks를 함께 검증한다. 어휘 수정이 철자 분할 파일 간의 이동을 유발하지 않도록 현재 카탈로그를 한 파일에 저장한다. 리뷰는 예정대로 UTC 날짜별로 분할한다. data/settings.json은 설정 버전 배열이다. JSON 백업은 카탈로그에 reviews와 configs를 추가한다. 북마크, 보류, 테마 및 표시 설정은 기기별 IndexedDB 상태다. 일정은 고정된 ts-fsrs 5.4.2와 보존한 목표 기억률로 이벤트에서 다시 계산한다.
+카탈로그는 data/catalog.json의 schemaVersion, vocabulary, cards, decks를 함께 검증한다. 어휘 수정이 철자 분할 파일 간의 이동을 유발하지 않도록 현재 카탈로그를 한 파일에 저장한다. 리뷰는 예정대로 UTC 날짜별로 분할한다. data/settings.json은 설정 버전 배열이다. JSON 백업은 카탈로그에 reviews와 configs를 추가한다. 테마 및 표시 설정은 기기별 IndexedDB 상태다. 일정은 고정된 ts-fsrs 5.4.2와 보존한 목표 기억률로 이벤트에서 다시 계산한다.
+
+## 암호화 동기화 형식
+
+data/sync.encrypted.json은 version, algorithm, salt, iv, ciphertext로 구성된다. 복호화한 데이터는 기존 백업과 카드별 flags 배열을 담는다. flags는 카드 ID, 북마크, 보류와 최종 수정 시각을 담고 최신 수정 시각을 우선한다. 과거 평문 파일은 초기 마이그레이션 입력으로 지원한다.

@@ -5,7 +5,8 @@ import { createEmptyCard, State } from 'ts-fsrs'
 import { defaultConfig, type Backup, type Review } from '../src/model'
 import { advance, replay, queue, studyDay } from '../src/scheduler'
 import { append, db, defaults, importData, snapshot, TrainerDB } from '../src/storage'
-import { mergeRemoteReviews, reviewPath, synchronize } from '../src/sync'
+import { mergeRemoteData, reviewPath, synchronize } from '../src/sync'
+import { decryptSync, encryptSync, encryptedPath } from '../src/encryption'
 
 const date = new Date('2026-03-10T00:00:00.000Z')
 const at = date.toISOString()
@@ -65,17 +66,17 @@ test('two devices preserve concurrent reviews and deduplicate acknowledged event
   const other = { ...event, eventId: crypto.randomUUID(), deviceId: crypto.randomUUID(), rating: 2 as const }
   const remote = { ...data, reviews: [event] }
   const local = { ...data, reviews: [event, other] }
-  const pending = new Set([event.eventId, other.eventId])
-  const merged = mergeRemoteReviews(remote, local, pending)
+  const merged = mergeRemoteData(remote, local)
   assert.equal(merged.reviews.length, 2)
   assert.deepEqual(replay(merged), replay({ ...merged, reviews: [...merged.reviews].reverse() }))
-  assert.throws(() => mergeRemoteReviews(remote, { ...local, reviews: [{ ...event, rating: 1 }] }, pending), /동일 ID/)
-  assert.deepEqual(mergeRemoteReviews({ ...data, vocabulary: [], cards: [], decks: [] },local,pending).reviews, [])
+  assert.throws(() => mergeRemoteData(remote, { ...local, reviews: [{ ...event, rating: 1 }] }), /동일 ID/)
+  assert.deepEqual(mergeRemoteData({ ...data, vocabulary: [], cards: [], decks: [] }, local).reviews, local.reviews)
 })
 
 test('expired authentication preserves outbox and stale GitHub HEAD is retried without force', async t => {
   await importData(data)
   await append(event, defaultConfig)
+  const password = 'test-password-with-enough-characters'
   let expired = true
   let attempts = 0
   let trees = 0
@@ -84,7 +85,7 @@ test('expired authentication preserves outbox and stale GitHub HEAD is retried w
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     const path = new URL(url).pathname.split('/vocabulary-trainer')[1]
     if (expired) return new Response(null, { status: 401 })
-    if (path === '') return Response.json({ permissions: { push: true } })
+    if (path === '') return Response.json({ private: false, permissions: { push: true } })
     if (path === '/git/ref/heads/main') return Response.json({ object: { sha: 'head-' + attempts } })
     if (options.method === 'GET' && path.startsWith('/git/commits/')) {
       return Response.json({ sha: 'head-' + attempts, tree: { sha: 'tree-' + attempts } })
@@ -99,8 +100,11 @@ test('expired authentication preserves outbox and stale GitHub HEAD is retried w
     const payload = JSON.parse(String(options.body))
     if (path === '/git/trees') {
       assert.equal(payload.base_tree, 'tree-' + attempts)
-      const records = JSON.parse(payload.tree[0].content).records
-      assert.equal(records.length, attempts + 1)
+      assert.deepEqual(payload.tree.map((entry: {path: string}) => entry.path), [encryptedPath])
+      const encrypted = JSON.parse(payload.tree[0].content)
+      assert.equal(encrypted.ciphertext.includes('lantern'), false)
+      const { data: decoded } = await decryptSync(encrypted, password)
+      assert.equal(decoded.reviews.length, attempts + 1)
       trees++
       return Response.json({ sha: 'new-tree' })
     }
@@ -114,13 +118,55 @@ test('expired authentication preserves outbox and stale GitHub HEAD is retried w
     return attempts++ ? Response.json({ object: { sha: 'new-head' } }) : new Response(null, { status: 422 })
   })
   try {
-    await assert.rejects(synchronize('test-token', true), /401/)
+    await assert.rejects(synchronize('test-token', password), /401/)
     assert.equal(await db.outbox.count(), 1)
     expired = false
-    await synchronize('test-token', true)
+    await synchronize('test-token', password)
     assert.equal(trees, 2)
     assert.equal(await db.outbox.count(), 0)
     assert.equal((await snapshot()).reviews.length, 2)
+  } finally {
+    await db.delete()
+  }
+})
+
+test('password encryption authenticates the data and uses a different salt and nonce per write', async () => {
+  const password = 'example-password-for-tests'
+  const first = await encryptSync(data, [{ id: cardId, suspended: true }], password)
+  const second = await encryptSync(data, [{ id: cardId, suspended: true }], password)
+  assert.notEqual(first.salt, second.salt)
+  assert.notEqual(first.iv, second.iv)
+  assert.equal((await decryptSync(first, password)).flags[0].suspended, true)
+  await assert.rejects(decryptSync(first, 'wrong password'), /암호화 비밀번호/)
+})
+test('a fresh device pulls encrypted decks, cards, review history and flags with no local import', async t => {
+  const password = '2468'
+  const flags = [{ id: cardId, bookmarked: true, suspended: true, updatedAt: event.reviewedAt }]
+  const encrypted = await encryptSync({ ...data, reviews: [event] }, flags, password)
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.equal(options.method, 'GET')
+    const path = new URL(url).pathname.split('/vocabulary-trainer')[1]
+    if (!path) return Response.json({ private: false, permissions: { push: true } })
+    if (path === '/git/ref/heads/main') return Response.json({ object: { sha: 'head' } })
+    if (path === '/git/commits/head') return Response.json({ sha: 'head', tree: { sha: 'tree' } })
+    if (path === '/git/trees/tree') return Response.json({ truncated: false, tree: [{ path: encryptedPath, sha: 'data', type: 'blob' }] })
+    assert.equal(path, '/git/blobs/data')
+    return Response.json({ encoding: 'base64', content: Buffer.from(JSON.stringify(encrypted)).toString('base64') })
+  })
+  try {
+    await db.open()
+    assert.equal((await snapshot()).cards.length, 0)
+    await assert.rejects(synchronize('test-token', 'wrong-password'), /암호화 비밀번호/)
+    assert.equal((await snapshot()).cards.length, 0)
+    await synchronize('test-token', password)
+    const pulled = await snapshot()
+    assert.deepEqual(pulled.decks, data.decks)
+    assert.deepEqual(pulled.vocabulary, data.vocabulary)
+    assert.deepEqual(pulled.cards, data.cards)
+    assert.deepEqual(pulled.reviews, [event])
+    assert.deepEqual(await db.flags.toArray(), flags)
+    assert.equal(replay(pulled).get(cardId)?.state, State.Learning)
+    assert.equal(await db.outbox.count(), 0)
   } finally {
     await db.delete()
   }

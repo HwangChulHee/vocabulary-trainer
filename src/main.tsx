@@ -3,8 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { State } from 'ts-fsrs'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Grade, type Review, type Vocabulary } from './model'
 import { activeRates, advance, available, grades, interval, queue, replay, studyDay } from './scheduler'
-import { append, db, defaults, deviceId, editWord, importData, snapshot, type Flags, type Preferences } from './storage'
-import { pullCatalog, synchronize } from './sync'
+import { append, db, defaults, deviceId, editWord, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
+import { synchronize } from './sync'
 import './styles.css'
 
 const pages = { home: '홈', words: '단어장', stats: '통계', settings: '설정' }
@@ -49,7 +49,8 @@ function App() {
   const writeInProgress = useRef(false)
   const [message, setMessage] = useState('')
   const [token, setToken] = useState('')
-  const [consent, setConsent] = useState(false)
+  const [password, setPassword] = useState('')
+  const [connection, setConnection] = useState<{token: string; password: string}>()
   const [progress, setProgress] = useState({ pending: 0, last: '' })
   const [now, setNow] = useState(new Date())
 
@@ -68,14 +69,14 @@ function App() {
     catch (error) { setMessage(error instanceof Error ? error.message : '요청 처리에 실패했습니다.') }
     finally { writeInProgress.current = false; setBusy(false) }
   }
-  async function sync() {
-    await synchronize(token, consent)
+  async function sync(credentials = connection) {
+    if (!credentials) return
+    await synchronize(credentials.token, credentials.password)
     setMessage('동기화 완료')
     await refresh()
   }
   useEffect(() => {
     void refresh().catch(error => setMessage(String(error)))
-    if (navigator.onLine) void pullCatalog().then(refresh).catch(() => undefined)
     const handle = () => setPage(route())
     const clock = setInterval(() => setNow(new Date()), 15_000)
     addEventListener('hashchange', handle)
@@ -83,13 +84,14 @@ function App() {
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = prefs.theme }, [prefs.theme])
   useEffect(() => {
-    if (!token || !consent) return
+    if (!connection) return
     const attempt = () => { if (navigator.onLine) void sync().catch(e => setMessage(e.message)) }
     const timer = setInterval(attempt, 300_000)
     addEventListener('online', attempt)
-    return () => { clearInterval(timer); removeEventListener('online', attempt) }
-    // Token and consent define this sync session.
-  }, [token, consent])
+    addEventListener('focus', attempt)
+    return () => { clearInterval(timer); removeEventListener('online', attempt); removeEventListener('focus', attempt) }
+    // The submitted PAT defines this sync session.
+  }, [connection])
   const states = replay(data)
   const due = queue(data, flags, deck, prefs, now)
   const card = data.cards.find(item => item.id === session[0])
@@ -105,7 +107,7 @@ function App() {
     setSession(ids ?? (nextMode === 'scheduled' ? due.ids : pool.filter(c => nextMode === 'free' || missed.get(c.id) === 1).map(c => c.id)))
   }
   const step = () => { setSession(old => old.slice(1)); setRevealed(false) }
-  const end = () => { setSession([]); setRevealed(false); if (token && consent) void run(sync) }
+  const end = () => { setSession([]); setRevealed(false); if (connection) void run(sync) }
   async function rate(rating: Grade) {
     if (!card || !revealed) return
     await run(async () => {
@@ -161,7 +163,7 @@ function App() {
       {card && word ? <>
         <header className="heading"><div><small>{mode === 'scheduled' ? '정규 학습' : mode === 'free' ? '자유 학습' : '오답 집중'}</small><h1>학습</h1></div><button onClick={end}>종료</button></header>
         <article className="panel flashcard">
-          <div className="row"><span>{session.length}장 남음</span><button aria-pressed={Boolean(flag?.bookmarked)} onClick={() => void run(() => db.flags.put({ ...flag, id: card.id, bookmarked: !flag?.bookmarked }))}>{flag?.bookmarked ? '★' : '☆'} 북마크</button></div>
+          <div className="row"><span>{session.length}장 남음</span><button aria-pressed={Boolean(flag?.bookmarked)} onClick={() => void run(() => updateFlags(card.id, { bookmarked: !flag?.bookmarked }))}>{flag?.bookmarked ? '★' : '☆'} 북마크</button></div>
           <div className="prompt"><small>{word.partOfSpeech}</small><h2>{reverse ? word.meanings.join(' · ') : word.text}</h2>
             {prefs.pronunciation && (!reverse || revealed) && <Pronunciation word={word}/>}</div>
           {revealed ? <>{reverse ? <p className="meaning">{word.text}</p> : <Details word={word} examples={prefs.examples}/>}
@@ -169,7 +171,7 @@ function App() {
               {gradeNames[i]}{mode === 'scheduled' && <small>{interval(now, advance(states.get(card.id)!, grade, now, config).due)}</small>}
             </button>)}</div></> : <button className="primary wide" onClick={() => setRevealed(true)}>정답 보기</button>}
           <div className="actions"><button onClick={step}>건너뛰기</button><button disabled={busy} onClick={() => void run(async () => {
-            await db.flags.put({ ...flag, id: card.id, suspended: true }); step()
+            await updateFlags(card.id, { suspended: true }); step()
           })}>학습 보류</button>{last && <button disabled={busy} onClick={() => void undo()}>평가 취소</button>}</div>
         </article>
       </> : <>
@@ -190,8 +192,8 @@ function App() {
             {data.cards.filter(c => c.vocabularyId === detail.id).map(c => {
               const entry = flags.find(f => f.id === c.id)
               return <div className="actions" key={c.id}><button disabled={c.status !== 'active' || entry?.suspended} onClick={() => start('free', [c.id])}>개별 학습 ({c.direction === 'en_ko' ? '영 → 한' : '한 → 영'})</button>
-                <button onClick={() => void run(() => db.flags.put({ ...entry, id: c.id, suspended: !entry?.suspended }))}>{entry?.suspended ? '보류 해제' : '학습 보류'}</button>
-                <button onClick={() => void run(() => db.flags.put({ ...entry, id: c.id, bookmarked: !entry?.bookmarked }))}>{entry?.bookmarked ? '북마크 해제' : '북마크'}</button></div>
+                <button onClick={() => void run(() => updateFlags(c.id, { suspended: !entry?.suspended }))}>{entry?.suspended ? '보류 해제' : '학습 보류'}</button>
+                <button onClick={() => void run(() => updateFlags(c.id, { bookmarked: !entry?.bookmarked }))}>{entry?.bookmarked ? '북마크 해제' : '북마크'}</button></div>
             })}
             <details><summary>표제어 및 뜻 수정</summary><form key={detail.id} onSubmit={event => {
               event.preventDefault()
@@ -255,11 +257,16 @@ function App() {
             </details>
           </section>
           <section className="panel"><h2>GitHub 동기화</h2>
-            <p>공개 저장소에 저장된 평가 기록은 누구나 볼 수 있으며 삭제 후에도 커밋 이력에 남을 수 있습니다. 개인용으로 가져온 카드의 평가는 원격 단어장에 해당 카드가 있을 때만 전송합니다.</p>
+            <p>GitHub에 어휘와 학습 기록을 암호화해 동기화합니다. 모든 기기에서 동일한 비밀번호를 사용하세요.</p>
             <label>세션용 PAT<input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value.trim())}/></label>
-            <label><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)}/> 학습 기록 공개 저장에 동의합니다.</label>
             <p>대기 {progress.pending}건 · 마지막 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
-            <div className="actions"><button disabled={!token || !consent || busy} onClick={() => void run(sync)}>지금 동기화</button><button disabled={busy} onClick={() => void run(pullCatalog)}>공개 단어장 가져오기</button></div>
+            <label>암호화 비밀번호<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)}/></label>
+            <div className="actions"><button disabled={!token || !password || busy} onClick={() => void run(async () => {
+              await sync({ token, password })
+              setConnection({ token, password })
+            })}>지금 동기화</button>{connection && <button onClick={() => {
+              setConnection(undefined); setToken(''); setPassword('')
+            }}>연결 해제</button>}</div>
           </section>
         </>}
       </>}

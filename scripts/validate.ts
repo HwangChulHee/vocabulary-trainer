@@ -1,3 +1,4 @@
+import { encryptedPath, validateEnvelope } from '../src/encryption'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -14,6 +15,7 @@ if (process.argv[2] === '--schema') {
   const data = read(path)
   const result = typeof data === 'object' && data !== null && 'reviews' in data ? validateBackup(data) : validateCatalog(data)
   if (!process.argv[2]) {
+    if (existsSync(encryptedPath)) validateEnvelope(read(encryptedPath))
     const root = 'data/reviews'
     const reviews = existsSync(root) ? readdirSync(root, { recursive: true, withFileTypes: true })
       .filter(item => item.isFile()).flatMap(item => {

@@ -33,9 +33,13 @@ PC·모바일 자동 테스트는 `npx playwright install chromium` 실행 후 `
 
 GitHub에 로그인한 상태에서 Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token을 엽니다. Resource owner로 저장소 소유자를, Repository access에서 `HwangChulHee/vocabulary-trainer`만 선택합니다. Repository permissions에서 Contents를 **Read and write**로 설정하고 만료 기간을 지정합니다. [GitHub PAT 공식 안내](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 
-PC와 모바일에서 각각 앱의 설정 → GitHub 동기화에 토큰을 입력합니다. 공개 저장에 동의하는 경우 체크박스를 선택하고 지금 동기화를 누릅니다. 토큰은 현재 페이지의 메모리에 유지됩니다. 개인용 카탈로그와 그 카드의 평가를 기기 사이에서 옮기려면 JSON 백업을 내보낸 후 상대 기기에서 가져옵니다.
+PC와 모바일에서 각각 설정 → GitHub 동기화에 PAT와 동일한 암호화 비밀번호를 입력하고 **지금 동기화**를 누릅니다. 연결 중에는 창에 다시 초점을 맞추거나 네트워크가 돌아올 때와 5분마다 동기화합니다. 페이지를 닫으면 입력한 자격 증명은 메모리에서 사라집니다.
 
-공개 저장소에 저장한 학습 기록은 누구나 볼 수 있고 삭제 후에도 커밋 이력에 남을 수 있습니다. 교재 원본, 대량 교재 기반 카탈로그와 인증 토큰은 커밋 대상에서 제외합니다.
+단어장, 어휘, 카드, 북마크, 보류, 복습 이벤트와 일정 설정은 AES-256-GCM으로 암호화해 동일 저장소의 data/sync.encrypted.json에 보관합니다. FSRS 일정은 내려받은 이벤트로 재구성합니다. 개인 화면 설정은 기기별로 유지됩니다. Pages에는 앱 셸만 배포합니다.
+
+공개 저장소의 암호문은 누구나 다운로드할 수 있습니다. 네 자리 PIN은 가능한 조합이 10,000개이므로 공개 저장소에서 쉽게 검증할 수 있습니다. 기존에 공개 커밋된 내용을 암호화해도 과거 커밋은 계속 공개됩니다.
+
+초기 카탈로그 및 새 어휘 배치의 암호화는 docs/IMPORT_POLICY.md를 참조합니다.
 
 ## 문서
 
