@@ -90,34 +90,61 @@ type Credentials = { token: string; password: string }
 const sessionKey = 'vocabulary-trainer.session.v1'
 
 function readSession(): Credentials | undefined {
-  try {
-    const stored = sessionStorage.getItem(sessionKey)
-    if (!stored) return
-    const credentials = JSON.parse(stored)
-    if (typeof credentials?.token === 'string' && /^[A-Za-z0-9_-]+$/.test(credentials.token) &&
-        typeof credentials.password === 'string' && credentials.password) {
-      return { token: credentials.token, password: credentials.password }
+  for (const storage of ['localStorage', 'sessionStorage'] as const) {
+    try {
+      const stored = window[storage].getItem(sessionKey)
+      if (!stored) continue
+      const credentials = JSON.parse(stored)
+      if (typeof credentials?.token === 'string' && /^[A-Za-z0-9_-]+$/.test(credentials.token) &&
+          typeof credentials.password === 'string' && credentials.password) {
+        return { token: credentials.token, password: credentials.password }
+      }
+    } catch {
+      // Check the other storage if this one is unavailable or invalid.
     }
+  }
+}
+
+function clearSession(storage: 'localStorage' | 'sessionStorage') {
+  try { window[storage].removeItem(sessionKey) }
+  catch { /* Browser storage may be unavailable. */ }
+}
+
+function rememberSession(credentials: Credentials) {
+  const encoded = JSON.stringify(credentials)
+  try {
+    localStorage.setItem(sessionKey, encoded)
+    clearSession('sessionStorage')
   } catch {
-    // Session storage may be unavailable in this browser.
+    try { sessionStorage.setItem(sessionKey, encoded) }
+    catch { /* Keep the current page usable without browser storage. */ }
   }
 }
 
 function App() {
   const [connection, setConnection] = useState(readSession)
-  function updateSession(credentials?: Credentials) {
-    try {
-      if (credentials) sessionStorage.setItem(sessionKey, JSON.stringify(credentials))
-      else sessionStorage.removeItem(sessionKey)
-    } catch {
-      // Keep the current page usable if the browser blocks session storage.
+  useEffect(() => {
+    if (connection) rememberSession(connection)
+  }, [connection])
+  useEffect(() => {
+    const handleLogout = (event: StorageEvent) => {
+      if (event.storageArea === localStorage && (event.key === sessionKey || event.key === null) &&
+          event.newValue === null) {
+        clearSession('sessionStorage')
+        setConnection(undefined)
+      }
     }
-    setConnection(credentials)
-  }
+    addEventListener('storage', handleLogout)
+    return () => removeEventListener('storage', handleLogout)
+  }, [])
 
   return connection
-    ? <Trainer connection={connection} onLogout={() => updateSession()}/>
-    : <Login onLogin={updateSession}/>
+    ? <Trainer connection={connection} onLogout={() => {
+      clearSession('localStorage')
+      clearSession('sessionStorage')
+      setConnection(undefined)
+    }}/>
+    : <Login onLogin={setConnection}/>
 }
 
 function Login({ onLogin }: { onLogin: (credentials: Credentials) => void }) {
