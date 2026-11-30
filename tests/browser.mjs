@@ -2,6 +2,7 @@ import { chromium } from 'playwright'
 import { preview } from 'vite'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { encryptSync, encryptedPath } from '../src/encryption.ts'
 
 const server = await preview({ preview: { host: 'localhost', port: 4173, strictPort: true } })
 const address = server.resolvedUrls.local[0]
@@ -21,6 +22,15 @@ const catalog = {
   cards: [{ id: cardId, vocabularyId, direction: 'en_ko', status: 'active', createdAt: date }],
   decks: [{ id: randomUUID(), parentId: null, name: '테스트', sortOrder: 0, cardIds: [cardId] }]
 }
+const expectedPat = 'fake_token_for_browser_tests'
+const expectedPassword = 'browser-test-password'
+const envelope = await encryptSync({ ...catalog, reviews: [], configs: [{ id: 'default', retention: 0.9 }] }, [], expectedPassword)
+async function login(page, token, password) {
+  await page.getByLabel('GitHub PAT').fill(token)
+  await page.getByLabel('암호화 비밀번호').fill(password)
+  await page.getByRole('button', { name: '로그인', exact: true }).click()
+}
+
 try {
   browser = await chromium.launch(process.env.TRAINER_BROWSER ? { channel: process.env.TRAINER_BROWSER } : {})
   for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -29,28 +39,28 @@ try {
     page.setDefaultTimeout(12_000)
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
-    await page.goto(address)
-    await page.waitForFunction(async () => Boolean(await navigator.serviceWorker.getRegistration()?.then(registration => registration?.active)))
-    await page.getByRole('link', { name: '설정' }).click()
-    const recovery = page.getByRole('button', { name: '비밀번호로 복구' })
-    const password = page.getByLabel('암호화 비밀번호')
-    const token = page.getByLabel('GitHub PAT', { exact: true })
-    assert.equal(await recovery.isDisabled(), true)
-    assert.equal(await token.isVisible(), false)
-    await password.fill('browser-test-password')
-    assert.equal(await recovery.isEnabled(), true)
-    await page.getByText('GitHub에 쓰기 · PAT 필요', { exact: true }).click()
-    assert.equal(await token.isVisible(), true)
-    const publish = page.getByRole('button', { name: 'GitHub에 저장 및 동기화' })
-    assert.equal(await publish.isDisabled(), true)
-    await token.fill('fake_token_for_browser_tests')
-    assert.equal(await publish.isEnabled(), true)
-    await password.clear()
-    await token.clear()
-    await page.locator('input[type=file]').setInputFiles({
-      name: 'catalog.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(catalog))
+    await context.route('https://api.github.com/repos/HwangChulHee/vocabulary-trainer**', async route => {
+      const request = route.request()
+      const path = new URL(request.url()).pathname.split('/vocabulary-trainer')[1]
+      assert.equal(request.method(), 'GET')
+      if (request.headers().authorization !== 'Bearer ' + expectedPat) return route.fulfill({ status: 401 })
+      if (!path) return route.fulfill({ json: { permissions: { push: true } } })
+      if (path === '/git/ref/heads/main') return route.fulfill({ json: { object: { sha: 'head' } } })
+      if (path === '/git/commits/head') return route.fulfill({ json: { sha: 'head', tree: { sha: 'tree' } } })
+      if (path === '/git/trees/tree') return route.fulfill({ json: { truncated: false, tree: [{ path: encryptedPath, sha: 'encrypted', type: 'blob' }] } })
+      assert.equal(path, '/git/blobs/encrypted')
+      return route.fulfill({ json: { encoding: 'base64', content: Buffer.from(JSON.stringify(envelope)).toString('base64') } })
     })
-    await page.getByText('JSON 가져오기 완료').waitFor()
+    await page.goto(address + '#words')
+    await page.waitForFunction(async () => Boolean(await navigator.serviceWorker.getRegistration()?.then(registration => registration?.active)))
+    await page.getByRole('heading', { name: 'Vocabulary Trainer 로그인' }).waitFor()
+    assert.equal(await page.getByRole('navigation').count(), 0)
+    assert.equal(await page.getByRole('button', { name: '로그인', exact: true }).isDisabled(), true)
+    await login(page, 'invalid_token', expectedPassword)
+    await page.getByRole('alert').getByText('GitHub PAT가 유효하지 않거나 만료되었습니다.').waitFor()
+    await login(page, expectedPat, 'incorrect password')
+    await page.getByRole('alert').getByText(/암호화 비밀번호가 다르거나/).waitFor()
+    await login(page, expectedPat, expectedPassword)
     await page.getByRole('link', { name: '단어장' }).click()
     await page.getByRole('textbox', { name: '단어 검색' }).fill('lantern')
     await page.getByRole('button', { name: /lantern/ }).click()
@@ -68,10 +78,19 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
     await context.setOffline(true)
     await page.reload()
+    await page.getByRole('heading', { name: 'Vocabulary Trainer 로그인' }).waitFor()
+    assert.equal(await page.getByRole('navigation').count(), 0)
+    await context.setOffline(false)
+    await login(page, expectedPat, expectedPassword)
     await page.getByText(/1회 평가 · 1장 학습/).waitFor()
+    await page.getByRole('link', { name: '설정' }).click()
+    await page.getByRole('button', { name: '로그아웃' }).click()
+    await page.getByRole('heading', { name: 'Vocabulary Trainer 로그인' }).waitFor()
+    assert.equal(await page.getByLabel('GitHub PAT').inputValue(), '')
+    assert.equal(await page.getByLabel('암호화 비밀번호').inputValue(), '')
     assert.deepEqual(errors, [])
     await context.close()
-    console.log(size.width + 'px search, rating, undo, stats, offline reload passed')
+    console.log(size.width + 'px login, search, rating, undo, relogin, logout passed')
   }
 } finally {
   await browser?.close()

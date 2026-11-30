@@ -4,7 +4,7 @@ import { State } from 'ts-fsrs'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Grade, type Review, type Vocabulary } from './model'
 import { activeRates, advance, available, grades, interval, queue, replay, studyDay } from './scheduler'
 import { append, db, defaults, deviceId, editWord, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
-import { restoreFromGitHub, synchronize } from './sync'
+import { restoreFromGitHub, signIn, synchronize } from './sync'
 import './styles.css'
 
 const pages = { home: '홈', words: '단어장', stats: '통계', settings: '설정' }
@@ -33,7 +33,53 @@ function Pronunciation({ word }: {word: Vocabulary}) {
     {segments.map((segment, i) => stressIndices.includes(i) ? <strong key={i}>{segment}</strong> : <span key={i}>{segment}</span>)}
   </span>
 }
+type Credentials = { token: string; password: string }
+
 function App() {
+  const [connection, setConnection] = useState<Credentials>()
+  return connection
+    ? <Trainer connection={connection} onLogout={() => setConnection(undefined)}/>
+    : <Login onLogin={setConnection}/>
+}
+
+function Login({ onLogin }: { onLogin: (credentials: Credentials) => void }) {
+  const [token, setToken] = useState('')
+  const [password, setPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submitting = useRef(false)
+
+  return <main className="login-screen">
+    <section className="panel login-panel" aria-labelledby="login-title">
+      <h1 id="login-title">Vocabulary Trainer 로그인</h1>
+      <p>GitHub PAT와 어휘 암호화 비밀번호를 입력하세요.</p>
+      <form onSubmit={async event => {
+        event.preventDefault()
+        if (submitting.current) return
+        submitting.current = true
+        setBusy(true)
+        setError('')
+        const credentials = { token: token.trim(), password }
+        try {
+          await signIn(credentials.token, credentials.password)
+          onLogin(credentials)
+        } catch (reason) {
+          setError(reason instanceof Error ? reason.message : '로그인에 실패했습니다.')
+        } finally {
+          submitting.current = false
+          setBusy(false)
+        }
+      }}>
+        <label>GitHub PAT<input type="password" autoComplete="off" required value={token} onChange={e => setToken(e.target.value)}/></label>
+        <label>암호화 비밀번호<input type="password" autoComplete="off" required value={password} onChange={e => setPassword(e.target.value)}/></label>
+        {error && <p className="login-error" role="alert">{error}</p>}
+        <button className="primary wide" disabled={!token.trim() || !password || busy}>{busy ? '확인 중…' : '로그인'}</button>
+      </form>
+    </section>
+  </main>
+}
+
+function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: () => void }) {
   const [page, setPage] = useState(route)
   const [data, setData] = useState<Backup>({ ...emptyCatalog, reviews: [], configs: [defaultConfig] })
   const [prefs, setPrefs] = useState(defaults)
@@ -48,9 +94,6 @@ function App() {
   const [busy, setBusy] = useState(false)
   const writeInProgress = useRef(false)
   const [message, setMessage] = useState('')
-  const [token, setToken] = useState('')
-  const [password, setPassword] = useState('')
-  const [connection, setConnection] = useState<{token: string; password: string}>()
   const [progress, setProgress] = useState({ pending: 0, last: '' })
   const [now, setNow] = useState(new Date())
 
@@ -69,9 +112,8 @@ function App() {
     catch (error) { setMessage(error instanceof Error ? error.message : '요청 처리에 실패했습니다.') }
     finally { writeInProgress.current = false; setBusy(false) }
   }
-  async function sync(credentials = connection) {
-    if (!credentials) return
-    await synchronize(credentials.token, credentials.password)
+  async function sync() {
+    await synchronize(connection.token, connection.password)
     setMessage('동기화 완료')
     await refresh()
   }
@@ -84,7 +126,6 @@ function App() {
   }, [])
   useEffect(() => { document.documentElement.dataset.theme = prefs.theme }, [prefs.theme])
   useEffect(() => {
-    if (!connection) return
     const attempt = () => { if (navigator.onLine) void sync().catch(e => setMessage(e.message)) }
     const timer = setInterval(attempt, 300_000)
     addEventListener('online', attempt)
@@ -107,7 +148,7 @@ function App() {
     setSession(ids ?? (nextMode === 'scheduled' ? due.ids : pool.filter(c => nextMode === 'free' || missed.get(c.id) === 1).map(c => c.id)))
   }
   const step = () => { setSession(old => old.slice(1)); setRevealed(false) }
-  const end = () => { setSession([]); setRevealed(false); if (connection) void run(sync) }
+  const end = () => { setSession([]); setRevealed(false); void run(sync) }
   async function rate(rating: Grade) {
     if (!card || !revealed) return
     await run(async () => {
@@ -257,27 +298,15 @@ function App() {
             </details>
           </section>
           <section className="panel"><h2>GitHub 동기화</h2>
-            <label>암호화 비밀번호<input type="password" autoComplete="off" value={password} onChange={e => setPassword(e.target.value)}/></label>
-            <div className="sync-option">
-              <h3>GitHub에서 읽기</h3>
-              <p>비밀번호만으로 저장된 어휘와 학습 기록을 가져옵니다.</p>
-              <div className="actions"><button className="primary" disabled={!password || busy} onClick={() => void run(async () => {
-                await restoreFromGitHub(password)
-                setMessage('GitHub 데이터 복구 완료')
-              })}>비밀번호로 복구</button></div>
-            </div>
-            <details className="sync-option">
-              <summary>GitHub에 쓰기 · PAT 필요{connection && ' · 연결됨'}</summary>
-              <p>변경사항을 GitHub에 저장하려면 PAT를 입력하세요. 연결 중에는 자동으로 동기화합니다.</p>
-              <label>GitHub PAT<input type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value.trim())}/></label>
-              <div className="actions"><button disabled={!token || !password || busy} onClick={() => void run(async () => {
-                await sync({ token, password })
-                setConnection({ token, password })
-              })}>GitHub에 저장 및 동기화</button>{connection && <button onClick={() => {
-                setConnection(undefined); setToken(''); setPassword('')
-              }}>연결 해제</button>}</div>
-            </details>
             <p>저장 대기 {progress.pending}건 · 최근 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
+            <div className="actions">
+              <button disabled={busy} onClick={() => void run(async () => {
+                await restoreFromGitHub(connection.password)
+                setMessage('GitHub 데이터 복구 완료')
+              })}>GitHub에서 다시 가져오기</button>
+              <button className="primary" disabled={busy} onClick={() => void run(sync)}>GitHub에 저장 및 동기화</button>
+              <button disabled={busy} onClick={onLogout}>로그아웃</button>
+            </div>
           </section>
         </>}
       </>}

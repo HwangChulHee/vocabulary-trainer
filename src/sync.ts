@@ -79,6 +79,25 @@ export function mergeRemoteData(remote: Backup, local: Backup) {
   })
 }
 
+export async function signIn(token: string, password: string) {
+  const pat = token.trim()
+  if (!/^[A-Za-z0-9_-]+$/.test(pat)) throw new Error('GitHub PAT 값을 확인하세요.')
+  if (!password) throw new Error('암호화 비밀번호를 입력하세요.')
+  const call = api(pat)
+  try {
+    const repo = await call<{permissions?: {push?: boolean}}>('')
+    if (repo.permissions?.push === false) throw new Error('이 저장소에 쓰기 권한이 있는 GitHub PAT를 입력하세요.')
+    const { encrypted, data, flags } = await readRemote(call, password)
+    if (!encrypted) throw new Error('GitHub에 암호화 데이터가 없습니다.')
+    await applySync(data, flags)
+  } catch (error) {
+    if (error instanceof GitError && error.status === 401) {
+      throw new Error('GitHub PAT가 유효하지 않거나 만료되었습니다.')
+    }
+    throw error
+  }
+}
+
 let current: { token: string; password: string; request: Promise<void> } | undefined
 export function synchronize(token: string, password: string) {
   token = token.trim()

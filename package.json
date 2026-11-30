@@ -10,7 +10,7 @@
     "test": "tsx --test tests/*.test.ts",
     "validate": "tsx scripts/validate.ts",
     "preview": "vite preview",
-    "test:browser": "node tests/browser.mjs"
+    "test:browser": "node --import tsx tests/browser.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "4.1.13",

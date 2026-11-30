@@ -33,9 +33,9 @@ PC·모바일 자동 테스트는 `npx playwright install chromium` 실행 후 `
 
 GitHub에 로그인한 상태에서 Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token을 엽니다. Resource owner로 저장소 소유자를, Repository access에서 `HwangChulHee/vocabulary-trainer`만 선택합니다. Repository permissions에서 Contents를 **Read and write**로 설정하고 만료 기간을 지정합니다. [GitHub PAT 공식 안내](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 
-새 기기에서 복구만 하려면 설정 → GitHub 동기화에서 암호화 비밀번호를 입력하고 **비밀번호로 복구**를 누릅니다. GitHub 로그인과 PAT 없이 원격 데이터를 내려받아 기존 로컬 기록과 합칩니다.
+앱을 열면 로그인 화면에서 GitHub PAT와 같은 암호화 비밀번호를 입력합니다. 앱이 GitHub의 PAT 응답과 데이터 복호화를 확인한 뒤 로컬 데이터와 병합하고 학습 화면을 엽니다. 로그인 자체는 읽기 요청입니다. 연결 중에는 창에 다시 초점을 맞추거나 네트워크가 돌아올 때와 5분마다 동기화합니다. 페이지를 새로고침하거나 로그아웃하면 다시 로그인해야 합니다. 오프라인 학습은 로그인 이후 열린 페이지에서 계속할 수 있습니다.
 
-PC와 모바일에서 양방향 동기화를 사용하려면 설정 → GitHub 동기화에서 암호화 비밀번호를 입력하고 **GitHub에 쓰기 · PAT 필요**를 펼칩니다. PAT를 입력한 뒤 **GitHub에 저장 및 동기화**를 누릅니다. 연결 중에는 창에 다시 초점을 맞추거나 네트워크가 돌아올 때와 5분마다 동기화합니다. 페이지를 닫으면 입력한 자격 증명은 메모리에서 사라집니다.
+로그인 후 설정 → GitHub 동기화에서 **GitHub에서 다시 가져오기**, **GitHub에 저장 및 동기화**, **로그아웃**을 사용할 수 있습니다. 공개 암호화 파일 자체는 GitHub에서 PAT 없이 내려받을 수 있으며 복호화에는 비밀번호를 사용합니다.
 
 단어장, 어휘, 카드, 북마크, 보류, 복습 이벤트와 일정 설정은 AES-256-GCM으로 암호화해 동일 저장소의 data/sync.encrypted.json에 보관합니다. FSRS 일정은 내려받은 이벤트로 재구성합니다. 개인 화면 설정은 기기별로 유지됩니다. Pages에는 앱 셸만 배포합니다.
 
