@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { State } from 'ts-fsrs'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Grade, type Review, type Vocabulary } from './model'
-import { activeRates, advance, available, grades, interval, queue, replay, studyDay } from './scheduler'
+import { activeRates, advance, available, grades, interval, queue, replay, studyDay, studyProgress } from './scheduler'
 import { append, db, defaults, deviceId, editWord, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
 import { signIn, synchronize } from './sync'
 import './styles.css'
@@ -33,6 +33,58 @@ function Pronunciation({ word }: {word: Vocabulary}) {
     {segments.map((segment, i) => stressIndices.includes(i) ? <strong key={i}>{segment}</strong> : <span key={i}>{segment}</span>)}
   </span>
 }
+function StudyProgress({ total, studied, memorized }: ReturnType<typeof studyProgress>) {
+  const percentage = total ? Math.round(100 * memorized / total) : 0
+  return <section className="panel study-progress">
+    <div className="row"><h2>어휘 진도</h2><strong>{percentage}%</strong></div>
+    <dl className="metrics">
+      <div><dt>전체 어휘</dt><dd>{total}<small>개</small></dd></div>
+      <div><dt>학습한 어휘</dt><dd>{studied}<small>개</small></dd></div>
+      <div><dt>외운 어휘</dt><dd>{memorized}<small>개</small></dd></div>
+    </dl>
+    <progress value={memorized} max={total || 1} aria-label="외운 어휘 비율"/>
+    <p>정규 학습을 시작한 단어 중 현재 정규 복습 단계에 있는 단어를 외운 어휘로 집계합니다.</p>
+  </section>
+}
+
+type RatingEvent = Extract<Review, {type: 'rate'}>
+const reviewDate = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Seoul' })
+
+function RatingLists({ events, data, mode, onWord }: {
+  events: RatingEvent[]; data: Backup; mode: Review['mode']; onWord: (id: string) => void
+}) {
+  const [selectedGrade, setSelectedGrade] = useState<Grade>(1)
+  const latest = new Map(events.map(event => [event.cardId, event.eventId]))
+  const latestEvents = events.filter(event => latest.get(event.cardId) === event.eventId)
+  const cards = new Map(data.cards.map(card => [card.id, card]))
+  const words = new Map(data.vocabulary.map(word => [word.id, word]))
+  const selectedEvents = latestEvents.filter(event => event.rating === selectedGrade).reverse()
+  return <>
+    <p>목록은 카드별 마지막 평가 기준입니다. 버튼의 평가 횟수는 누적입니다.</p>
+    <div className="grades" role="group" aria-label="평가별 카드 목록">
+      {grades.map((grade, i) => <button key={grade} type="button" aria-pressed={selectedGrade === grade}
+        aria-controls={mode + '-rating-list'} onClick={() => setSelectedGrade(grade)}>
+        {gradeNames[i]}<small>{latestEvents.filter(event => event.rating === grade).length}장 · {events.filter(event => event.rating === grade).length}회</small>
+      </button>)}
+    </div>
+    <div id={mode + '-rating-list'} className="rating-list wordlist">
+      <h3>{gradeNames[selectedGrade - 1]} 카드</h3>
+      {selectedEvents.length === 0 ? <p>해당 평가를 받은 카드가 없습니다.</p> : <ul>
+        {selectedEvents.map(event => {
+          const card = cards.get(event.cardId)
+          const word = card && words.get(card.vocabularyId)
+          if (!card || !word) return null
+          return <li key={card.id}><button type="button" onClick={() => onWord(word.id)}>
+            <span><strong>{word.text}</strong><small>{word.meanings.join(' · ')}</small></span>
+            <span><time dateTime={event.reviewedAt}>{reviewDate.format(new Date(event.reviewedAt))}</time>
+              <small>{card.direction === 'en_ko' ? '영 → 한' : '한 → 영'}</small></span>
+          </button></li>
+        })}
+      </ul>}
+    </div>
+  </>
+}
+
 type Credentials = { token: string; password: string }
 
 const sessionKey = 'vocabulary-trainer.session.v1'
@@ -271,11 +323,15 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
       </> : <>
         <header className="heading"><h1>{page === 'home' ? '오늘의 학습' : pages[page]}</h1>{(page === 'home' || page === 'words') && deckPicker}</header>
         {page === 'home' && <>
-          <div className="metrics">{[['신규',due.fresh.length],['학습 중',due.learning.length],['예정 복습',due.reviews.length]].map(([label,count]) => <article className="panel metric" key={label}><span>{label}</span><strong>{count}</strong></article>)}</div>
-          <section className="panel"><h2>학습 세션</h2><div className="actions"><button className="primary" disabled={!due.ids.length} onClick={() => start('scheduled')}>학습 시작</button>
-            <button disabled={!available(data, flags, deck).length} onClick={() => start('free')}>자유 학습</button>
-            <button disabled={!available(data, flags, deck).some(c => rates.findLast(e => e.cardId === c.id)?.rating === 1)} onClick={() => start('missed')}>오답 집중</button>
-            {last && <button onClick={() => void undo()}>평가 취소</button>}</div>
+          <StudyProgress {...studyProgress(data, states, deck)}/>
+          <section className="panel study-plan"><div className="row"><h2>지금 학습할 카드</h2><a className="rating-link" href="#stats">평가별 카드 보기</a></div>
+            <dl className="metrics due-metrics">{[['신규',due.fresh.length],['학습 중',due.learning.length],['예정 복습',due.reviews.length]].map(([label,count]) =>
+              <div className="metric" key={label}><dt>{label}</dt><dd>{count}<small>장</small></dd></div>)}</dl>
+            <div className="actions"><button className="primary" disabled={!due.ids.length} onClick={() => start('scheduled')}>학습 시작</button>
+              <button disabled={!available(data, flags, deck).length} onClick={() => start('free')}>자유 학습</button>
+              <button disabled={!available(data, flags, deck).some(c => rates.findLast(e => e.cardId === c.id)?.rating === 1)} onClick={() => start('missed')}>오답 집중</button>
+              {last && <button onClick={() => void undo()}>평가 취소</button>}
+            </div>
             {!data.cards.length && <p>설정에서 어휘 JSON을 가져오면 학습을 시작할 수 있습니다.</p>}
           </section>
         </>}
@@ -297,13 +353,17 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
           </article> : <section className="panel wordlist"><p>{words.length}개 어휘</p>{words.map(w => <button key={w.id} onClick={() => setSelected(w.id)}><strong>{w.text}</strong><span>{w.meanings.join(' · ')}</span></button>)}</section>}
         </>}
         {page === 'stats' && <>
+          <StudyProgress {...studyProgress(data, states, '')}/>
           {(['scheduled','custom'] as const).map(kind => {
             const events = rates.filter(e => e.mode === kind)
             const days = new Map<string, number>()
             for (const event of events) { const day = studyDay(event.reviewedAt); days.set(day, (days.get(day) ?? 0) + 1) }
             return <section key={kind} className="panel"><h2>{kind === 'scheduled' ? '정규 학습' : '자유 학습 및 오답 집중'}</h2>
               <p>{events.length}회 평가 · {new Set(events.map(e => e.cardId)).size}장 학습 · 회상 성공률 {events.length ? Math.round(100 * events.filter(e => e.rating > 1).length / events.length) + '%' : '—'}</p>
-              <div className="grades">{grades.map((grade,i) => <span key={grade}>{gradeNames[i]}<small>{events.filter(e => e.rating === grade).length}</small></span>)}</div>
+              <RatingLists events={events} data={data} mode={kind} onWord={id => {
+                setSelected(id)
+                location.hash = 'words'
+              }}/>
               <h3>최근 35일</h3><div className="heatmap">{Array.from({length:35}, (_, i) => {
                 const day = studyDay(new Date(now.getTime() - (34 - i) * 86_400_000))
                 const count = days.get(day) ?? 0

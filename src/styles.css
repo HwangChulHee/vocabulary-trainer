@@ -19,7 +19,7 @@ p{margin:8px 0;color:var(--muted)}
 .panel{background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:24px;margin-bottom:18px}
 .metrics,.grades,.settings-grid{display:grid;gap:12px}
 .metrics{grid-template-columns:repeat(3,1fr)}
-.metric{display:grid;gap:6px}.metric strong{font-size:2rem;color:#2461a8}.metric:nth-child(2) strong{color:#b46524}.metric:nth-child(3) strong{color:var(--accent)}
+.metric{display:grid;gap:6px}
 .metric span,small{color:var(--muted)}
 button,input:not([type=checkbox]),select,textarea{border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);min-height:44px;padding:8px 12px;max-width:100%}
 button{cursor:pointer;font-weight:650}button:hover:not(:disabled){background:var(--hover)}button:disabled{opacity:.55;cursor:default}
@@ -32,6 +32,26 @@ blockquote{padding:8px 12px;border-left:3px solid var(--line);margin:10px 0}
 small{display:block}.wide,.search{width:100%}.search{margin-bottom:12px}
 .grades{grid-template-columns:repeat(4,minmax(0,1fr));margin:14px 0}.grades button{padding-inline:3px}.grades button:first-child{border-color:#ba6254}
 .wordlist button{display:flex;justify-content:space-between;text-align:left;gap:8px;width:100%;margin:4px 0}.wordlist span{text-align:right;color:var(--muted)}
+.study-progress .row h2,.study-plan .row h2{margin:0}
+.rating-link{color:var(--accent);text-decoration:underline;text-underline-offset:3px;display:inline-flex;align-items:center;min-height:44px;font-size:.875rem}
+.study-progress .row>strong{color:var(--accent);font-size:1.35rem}
+.study-progress dl,.due-metrics{margin:16px 0}
+.study-progress dl>div,.due-metrics>div{background:var(--bg);border-radius:10px;padding:12px}
+.study-progress dt,.due-metrics dt{font-size:.875rem;color:var(--muted)}
+.study-progress dd,.due-metrics dd{margin:0;font-size:clamp(1.3rem,6vw,2rem);font-weight:750}
+.study-progress dd small,.due-metrics dd small{display:inline;margin-left:3px;font-size:.75rem}
+.study-progress progress{display:block;width:100%;height:12px;accent-color:var(--accent);margin:8px 0 12px}
+.study-progress p{font-size:.875rem}
+.due-metrics .metric:nth-child(1) dd{color:#2461a8}
+.due-metrics .metric:nth-child(2) dd{color:#b46524}
+.due-metrics .metric:nth-child(3) dd{color:var(--accent)}
+@media(max-width:480px){.study-progress dl>div,.due-metrics>div{padding:8px}.study-plan .primary{flex-basis:100%}}
+.grades button[aria-pressed=true]{background:var(--hover);border-color:var(--accent)}
+.rating-list{margin-bottom:20px}
+.rating-list h3{font-weight:700}
+.rating-list li button>span:first-child{text-align:left;overflow-wrap:anywhere}
+.rating-list li button>span:last-child{flex-shrink:0;font-size:.875rem}
+.rating-list strong{color:var(--ink)}
 .settings-grid{grid-template-columns:repeat(2,minmax(0,1fr))}label{display:block;margin:6px 0}label input:not([type=checkbox]),label select{display:block}
 details,form{margin:12px 0}summary{min-height:44px;align-content:center;cursor:pointer}
 .login-screen{min-height:100dvh;display:grid;place-items:center}

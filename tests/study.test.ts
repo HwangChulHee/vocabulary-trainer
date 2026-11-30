@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createEmptyCard, State } from 'ts-fsrs'
 import { defaultConfig, type Backup, type Review } from '../src/model'
-import { advance, replay, queue, studyDay } from '../src/scheduler'
+import { advance, replay, queue, studyDay, studyProgress } from '../src/scheduler'
 import { append, db, defaults, importData, snapshot, TrainerDB } from '../src/storage'
 import { mergeRemoteData, restoreFromGitHub, reviewPath, synchronize } from '../src/sync'
 import { decryptSync, encryptSync, encryptedPath } from '../src/encryption'
@@ -203,4 +203,16 @@ test('password-only restore uses an anonymous read and keeps pending local revie
   } finally {
     await db.delete()
   }
+})
+
+test('word progress counts unique vocabulary across repeated decks and both card directions', () => {
+  const reverse = { ...data.cards[0], id: crypto.randomUUID(), direction: 'ko_en' as const }
+  const reverseRate = { ...event, eventId: crypto.randomUUID(), cardId: reverse.id }
+  const good = { ...event, rating: 4 as const }
+  const studied = { ...data, cards: [...data.cards, reverse], reviews: [good, reverseRate] }
+  assert.deepEqual(studyProgress(studied, replay(studied), deckId), { total: 1, studied: 1, memorized: 1 })
+  assert.deepEqual(studyProgress(studied, replay(studied), ''), { total: 1, studied: 1, memorized: 1 })
+  const lapse = { ...event, eventId: crypto.randomUUID(), rating: 1 as const, reviewedAt: '2026-03-20T00:00:00.000Z' }
+  const relearning = { ...studied, reviews: [...studied.reviews, lapse] }
+  assert.deepEqual(studyProgress(relearning, replay(relearning), deckId), { total: 1, studied: 1, memorized: 0 })
 })

@@ -29,6 +29,23 @@ export function deckCards(data: Backup, root: string): Set<string> {
   return new Set([...(data.decks.find(deck => deck.id === root)?.cardIds ?? []),
     ...children.flatMap(deck => [...deckCards(data, deck.id)])])
 }
+export function studyProgress(data: Backup, states: Map<string, Card>, deck: string) {
+  const allowed = deck ? deckCards(data, deck) : null
+  const words = new Set(data.vocabulary.filter(word => word.status === 'active').map(word => word.id))
+  const total = new Set<string>()
+  const studied = new Set<string>()
+  const memorized = new Set<string>()
+  for (const card of data.cards) {
+    if (card.status === 'archived' || !words.has(card.vocabularyId) || (allowed && !allowed.has(card.id))) continue
+    total.add(card.vocabularyId)
+    const state = states.get(card.id)?.state
+    if (state === undefined || state === State.New) continue
+    studied.add(card.vocabularyId)
+    if (state === State.Review) memorized.add(card.vocabularyId)
+  }
+  return { total: total.size, studied: studied.size, memorized: memorized.size }
+}
+
 export function available(data: Backup, flags: Flags[], deck: string) {
   const allowed = deck ? deckCards(data, deck) : null
   const suspended = new Set(flags.filter(flag => flag.suspended).map(flag => flag.id))
