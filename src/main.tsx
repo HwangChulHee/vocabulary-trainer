@@ -35,11 +35,37 @@ function Pronunciation({ word }: {word: Vocabulary}) {
 }
 type Credentials = { token: string; password: string }
 
+const sessionKey = 'vocabulary-trainer.session.v1'
+
+function readSession(): Credentials | undefined {
+  try {
+    const stored = sessionStorage.getItem(sessionKey)
+    if (!stored) return
+    const credentials = JSON.parse(stored)
+    if (typeof credentials?.token === 'string' && /^[A-Za-z0-9_-]+$/.test(credentials.token) &&
+        typeof credentials.password === 'string' && credentials.password) {
+      return { token: credentials.token, password: credentials.password }
+    }
+  } catch {
+    // Session storage may be unavailable in this browser.
+  }
+}
+
 function App() {
-  const [connection, setConnection] = useState<Credentials>()
+  const [connection, setConnection] = useState(readSession)
+  function updateSession(credentials?: Credentials) {
+    try {
+      if (credentials) sessionStorage.setItem(sessionKey, JSON.stringify(credentials))
+      else sessionStorage.removeItem(sessionKey)
+    } catch {
+      // Keep the current page usable if the browser blocks session storage.
+    }
+    setConnection(credentials)
+  }
+
   return connection
-    ? <Trainer connection={connection} onLogout={() => setConnection(undefined)}/>
-    : <Login onLogin={setConnection}/>
+    ? <Trainer connection={connection} onLogout={() => updateSession()}/>
+    : <Login onLogin={updateSession}/>
 }
 
 function Login({ onLogin }: { onLogin: (credentials: Credentials) => void }) {
