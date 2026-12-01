@@ -44,7 +44,9 @@ const flagsFile = z.strictObject({ schemaVersion: z.literal(1), records: z.array
   updatedAt: z.iso.datetime({ precision: 3 }).optional()
 })) })
 
-async function readRemote(call: Call, password: string) {
+let cachedCatalog: { token: string; password: string; sha: string; payload: Awaited<ReturnType<typeof decryptSync>> } | undefined
+
+async function readRemote(call: Call, token: string, password: string) {
   const { object } = await call<{object:{sha:string}}>('/git/ref/heads/main')
   const head = await call<Commit>('/git/commits/' + object.sha)
   const tree = await call<Tree>('/git/trees/' + head.tree.sha + '?recursive=1')
@@ -55,7 +57,15 @@ async function readRemote(call: Call, password: string) {
     if (content.encoding !== 'base64') throw new Error('지원하지 않는 GitHub 파일 인코딩입니다.')
     return JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(content.content), c => c.charCodeAt(0))))
   }
-  if (paths.has(encryptedPath)) return { head, encrypted: true, ...await decryptSync(await read(encryptedPath), password) }
+  const sha = paths.get(encryptedPath)
+  if (sha) {
+    if (cachedCatalog?.sha === sha && cachedCatalog.token === token && cachedCatalog.password === password) {
+      return { head, encrypted: true, ...cachedCatalog.payload }
+    }
+    const payload = await decryptSync(await read(encryptedPath), password)
+    cachedCatalog = { token, password, sha, payload }
+    return { head, encrypted: true, ...payload }
+  }
   const catalog = paths.has('data/catalog.json') ? validateCatalog(await read('data/catalog.json')) : emptyCatalog
   const reviews: unknown[] = []
   const reviewPaths = [...paths.keys()].filter(path => /^data\/reviews\/\d{4}\/\d{2}\/\d{2}\.json$/.test(path))
@@ -94,7 +104,7 @@ export async function signIn(token: string, password: string) {
   try {
     const repo = await call<{permissions?: {push?: boolean}}>('')
     if (repo.permissions?.push === false) throw new Error('이 저장소에 쓰기 권한이 있는 GitHub PAT를 입력하세요.')
-    const { encrypted, data, flags } = await readRemote(call, password)
+    const { encrypted, data, flags } = await readRemote(call, pat, password)
     if (!encrypted) throw new Error('GitHub에 암호화 데이터가 없습니다.')
     await applySync(data, flags)
   } catch (error) {
@@ -119,23 +129,28 @@ export function synchronize(token: string, password: string) {
   return current.request
 }
 
-type SyncResult = { uploadedReviews: number; downloadedReviews: number; downloadedWords: number; committed: boolean }
+type SyncResult = { uploadedReviews: number; downloadedReviews: number; downloadedWords: number; updatedWords: number; committed: boolean }
 
 async function sync(token: string, password: string): Promise<SyncResult> {
   const call = api(token)
   const repo = await call<{permissions?: {push?: boolean}}>('')
   if (repo.permissions?.push === false) throw new Error('GitHub 쓰기 권한을 확인하세요.')
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { head, encrypted, flags, data } = await readRemote(call, password)
+    const { head, encrypted, flags, data } = await readRemote(call, token, password)
     const local = await snapshot()
     const merged = mergeRemoteData(data, local)
     const localReviews = new Set(local.reviews.map(event => event.eventId))
-    const localWords = new Set(local.vocabulary.map(word => word.id))
+    const localWords = new Map(local.vocabulary.map(word => [word.id, word]))
+    const remoteWords = new Set(data.vocabulary.map(word => word.id))
     const remoteReviews = new Set(data.reviews.map(event => event.eventId))
     const result = {
       uploadedReviews: local.reviews.filter(event => !remoteReviews.has(event.eventId)).length,
       downloadedReviews: data.reviews.filter(event => !localReviews.has(event.eventId)).length,
       downloadedWords: data.vocabulary.filter(word => !localWords.has(word.id)).length,
+      updatedWords: merged.vocabulary.filter(word => {
+        const previous = localWords.get(word.id)
+        return previous !== undefined && remoteWords.has(word.id) && canonicalJson(previous) !== canonicalJson(word)
+      }).length,
       committed: false
     }
     const cardIds = new Set(merged.cards.map(c => c.id))

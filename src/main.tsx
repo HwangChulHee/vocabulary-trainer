@@ -11,16 +11,19 @@ const pages = { home: '홈', words: '단어장', stats: '통계', settings: '설
 type Page = keyof typeof pages
 type Mode = 'scheduled'|'free'|'missed'
 const gradeNames = ['Again', 'Hard', 'Good', 'Easy']
+const wordPageSize = 50
 function route(): Page {
   const value = location.hash.slice(1)
   return Object.hasOwn(pages, value) ? value as Page : 'home'
 }
-function Details({ word, examples }: {word: Vocabulary; examples: boolean}) {
+function Details({ word, examples, openWord }: {word: Vocabulary; examples: boolean; openWord?: (id: string) => void}) {
   return <>
     <p className="meaning">{word.meanings.join(' · ')}</p>
     {examples && word.examples.map(example => <blockquote key={example.en}>{example.en}<small>{example.ko}</small></blockquote>)}
     <details><summary>관련 어휘 · 출처</summary>
-      {word.relations.map((item, i) => <p key={i}>{item.type} · {item.text}</p>)}
+      {word.relations.map((item, i) => <p key={i}>{item.type} · {item.targetId && openWord
+        ? <button type="button" onClick={() => openWord(item.targetId!)}>{item.text}</button>
+        : item.text}</p>)}
       {word.collocations.map((item, i) => <p key={i}>{item.en} · {item.ko}</p>)}
       {word.sources.map((source, i) => <p key={i}>{[source.sourceId,source.chapterId,source.page && source.page + '쪽',source.frequency].filter(Boolean).join(' · ')}</p>)}
       {word.notes && <p>{word.notes}</p>}
@@ -191,7 +194,11 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const [flags, setFlags] = useState<Flags[]>([])
   const [deck, setDeck] = useState('')
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState('')
+  const [wordPage, setWordPage] = useState(0)
+  const wordList = useRef<HTMLElement>(null)
+  const [wordHistory, setWordHistory] = useState<string[]>([])
+  const selected = wordHistory.at(-1)
+  const setSelected = (id: string) => setWordHistory(id ? [id] : [])
   const [mode, setMode] = useState<Mode>('scheduled')
   const [session, setSession] = useState<string[]>([])
   const [revealed, setRevealed] = useState(false)
@@ -234,6 +241,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
       await refresh()
       const counts = [
         result.downloadedWords ? '어휘 ' + result.downloadedWords + '개 가져옴' : '',
+        result.updatedWords ? '기존 어휘 ' + result.updatedWords + '개 갱신' : '',
         result.downloadedReviews ? '복습 기록 ' + result.downloadedReviews + '건 가져옴' : '',
         result.uploadedReviews ? '복습 기록 ' + result.uploadedReviews + '건 저장' : ''
       ].filter(Boolean)
@@ -316,7 +324,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const deckOptions = (parent: string|null, depth = 0): React.ReactNode[] => data.decks.filter(d => d.parentId === parent)
     .sort((a,b) => a.sortOrder - b.sortOrder)
     .flatMap(d => [<option key={d.id} value={d.id}>{'　'.repeat(depth)}{d.name}</option>, ...deckOptions(d.id, depth + 1)])
-  const deckPicker = <select aria-label="단어장 선택" value={deck} onChange={e => setDeck(e.target.value)}>
+  const deckPicker = <select aria-label="단어장 선택" value={deck} onChange={e => { setDeck(e.target.value); setWordPage(0); setSelected('') }}>
     <option value="">전체 단어장</option>{deckOptions(null)}</select>
   const exportData = () => {
     const href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
@@ -326,6 +334,14 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const filteredIds = new Set(available(data, [], deck).map(c => c.vocabularyId))
   const words = data.vocabulary.filter(w => filteredIds.has(w.id) && [w.text, ...w.meanings, w.pronunciation.ko, ...w.tags]
     .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const pageCount = Math.max(1, Math.ceil(words.length / wordPageSize))
+  const currentWordPage = Math.min(wordPage, pageCount - 1)
+  const firstWord = currentWordPage * wordPageSize
+  const visibleWords = words.slice(firstWord, firstWord + wordPageSize)
+  function changeWordPage(next: number) {
+    setWordPage(next)
+    wordList.current?.scrollIntoView({ block: 'start' })
+  }
   const reverse = card?.direction === 'ko_en'
   return <div className="layout">
     <aside><a href="#home" className="brand"><span>V</span> Vocabulary</a>
@@ -363,9 +379,11 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
           </section>
         </>}
         {page === 'words' && <>
-          <input className="search" aria-label="단어 검색" placeholder="영어, 한국어, 발음 또는 태그 검색" value={query} onChange={e => { setQuery(e.target.value); setSelected('') }}/>
-          {detail ? <article className="panel"><button onClick={() => setSelected('')}>목록</button><h2>{detail.text}</h2>
-            <Pronunciation word={detail}/><Details word={detail} examples={prefs.examples}/>
+          <input className="search" aria-label="단어 검색" placeholder="영어, 한국어, 발음 또는 태그 검색" value={query} onChange={e => { setQuery(e.target.value); setWordPage(0); setSelected('') }}/>
+          {detail ? <article className="panel"><button onClick={() => setSelected('')}>목록</button>
+            {wordHistory.length > 1 && <button onClick={() => setWordHistory(history => history.slice(0, -1))}>이전 어휘</button>}
+            <h2>{detail.text}</h2>
+            <Pronunciation word={detail}/><Details word={detail} examples={prefs.examples} openWord={id => setWordHistory(history => [...history, id])}/>
             {data.cards.filter(c => c.vocabularyId === detail.id).map(c => {
               const entry = flags.find(f => f.id === c.id)
               return <div className="actions" key={c.id}><button disabled={c.status !== 'active' || entry?.suspended} onClick={() => start('free', [c.id])}>개별 학습 ({c.direction === 'en_ko' ? '영 → 한' : '한 → 영'})</button>
@@ -377,7 +395,16 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
               const values = new FormData(event.currentTarget)
               void run(() => editWord(detail.id, String(values.get('text')).trim(), String(values.get('meanings')).split('\n').map(s => s.trim()).filter(Boolean)))
             }}><input name="text" aria-label="표제어" defaultValue={detail.text} required/><textarea name="meanings" aria-label="뜻" defaultValue={detail.meanings.join('\n')} required/><button>저장</button></form></details>
-          </article> : <section className="panel wordlist"><p>{words.length}개 어휘</p>{words.map(w => <button key={w.id} onClick={() => setSelected(w.id)}><strong>{w.text}</strong><span>{w.meanings.join(' · ')}</span></button>)}</section>}
+          </article> : <>
+            <section ref={wordList} className="panel wordlist"><p aria-live="polite">{words.length}개 어휘{words.length > 0 && ` · ${firstWord + 1}–${firstWord + visibleWords.length}`}</p>
+              {visibleWords.map(w => <button key={w.id} onClick={() => setSelected(w.id)}><strong>{w.text}</strong><span>{w.meanings.join(' · ')}</span></button>)}
+            </section>
+            {pageCount > 1 && <nav className="actions" aria-label="단어장 페이지">
+              <button disabled={currentWordPage === 0} onClick={() => changeWordPage(currentWordPage - 1)}>이전 페이지</button>
+              <span aria-live="polite">{currentWordPage + 1} / {pageCount}</span>
+              <button disabled={currentWordPage === pageCount - 1} onClick={() => changeWordPage(currentWordPage + 1)}>다음 페이지</button>
+            </nav>}
+          </>}
         </>}
         {page === 'stats' && <>
           <StudyProgress {...studyProgress(data, states, '')}/>
