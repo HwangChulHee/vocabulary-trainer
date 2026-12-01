@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createEmptyCard, State } from 'ts-fsrs'
 import { defaultConfig, type Backup, type Review } from '../src/model'
 import { advance, replay, queue, studyDay, studyProgress } from '../src/scheduler'
-import { append, db, defaults, importData, mergeFlags, snapshot, TrainerDB } from '../src/storage'
+import { append, db, defaults, exportBackup, importData, mergeFlags, snapshot, TrainerDB } from '../src/storage'
 import { mergeRemoteData, restoreFromGitHub, reviewPath, synchronize } from '../src/sync'
 import { decryptSync, encryptSync, encryptedPath } from '../src/encryption'
 
@@ -37,6 +37,26 @@ test('independent card flags merge across devices and survive encryption', async
   assert.equal(cleared[0].bookmarked, false)
   assert.equal(cleared[0].suspended, true)
   assert.deepEqual((await decryptSync(await encryptSync(data, cleared, 'test secret'), 'test secret')).flags, cleared)
+})
+
+test('JSON backup restores reviews and flags and tracks imported changes', async () => {
+  const first = new TrainerDB(crypto.randomUUID())
+  const second = new TrainerDB(crypto.randomUUID())
+  try {
+    const flags = [{ id: cardId, bookmarked: false, suspended: true, updatedAt: at }]
+    await importData({ ...data, reviews: [event] }, false, first, flags)
+    const file = JSON.parse(JSON.stringify(await exportBackup(first)))
+    await assert.rejects(importData(file.backup, true, second, [{ id: deckId, bookmarked: true }]), /카드 상태 참조 오류/)
+    assert.equal((await snapshot(second)).cards.length, 0)
+    await importData(file.backup, true, second, file.flags)
+    assert.deepEqual((await exportBackup(second)).flags, flags)
+    assert.deepEqual((await snapshot(second)).reviews, [event])
+    assert.equal(await second.outbox.count(), 1)
+    assert.equal(await second.pendingChanges.count(), data.vocabulary.length + data.cards.length + data.decks.length + flags.length)
+  } finally {
+    await first.delete()
+    await second.delete()
+  }
 })
 
 test('FSRS steps, graduation and relearning', () => {

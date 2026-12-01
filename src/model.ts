@@ -87,6 +87,19 @@ export function validateCatalog(value: unknown): Catalog {
 export const eventOrder = (a: Review, b: Review) =>
   a.reviewedAt.localeCompare(b.reviewedAt) || a.eventId.localeCompare(b.eventId)
 
+const flagsSchema = z.array(z.strictObject({ id: z.uuid(), suspended: z.boolean().optional(),
+  bookmarked: z.boolean().optional(), updatedAt: z.iso.datetime({ precision: 3 }).optional(),
+  bookmarkedAt: z.iso.datetime({ precision: 3 }).optional(), suspendedAt: z.iso.datetime({ precision: 3 }).optional() }))
+export type Flags = z.infer<typeof flagsSchema>[number]
+
+export function validateFlags(value: unknown, data: Backup) {
+  const flags = flagsSchema.parse(value)
+  const cards = new Set(data.cards.map(card => card.id))
+  if (new Set(flags.map(flag => flag.id)).size !== flags.length ||
+      flags.some(flag => !cards.has(flag.id))) throw new Error('카드 상태 참조 오류')
+  return flags
+}
+
 export function validateBackup(value: unknown): Backup {
   const data = backup.parse(value)
   const { reviews, configs, ...collection } = data

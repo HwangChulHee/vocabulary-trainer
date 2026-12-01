@@ -1,15 +1,11 @@
 import { z } from 'zod'
-import { validateBackup, type Backup } from './model'
-import type { Flags } from './storage'
+import { validateBackup, validateFlags, type Backup, type Flags } from './model'
 
 export const encryptedPath = 'data/sync.encrypted.json'
 const base64 = z.string().regex(/^[A-Za-z0-9_-]+$/)
 const envelopeSchema = z.strictObject({ version: z.literal(1), algorithm: z.literal('AES-256-GCM'),
   salt: base64.length(22), iv: base64.length(16), ciphertext: base64.min(22) })
-const flagsSchema = z.array(z.strictObject({ id: z.uuid(), suspended: z.boolean().optional(),
-  bookmarked: z.boolean().optional(), updatedAt: z.iso.datetime({ precision: 3 }).optional(),
-  bookmarkedAt: z.iso.datetime({ precision: 3 }).optional(), suspendedAt: z.iso.datetime({ precision: 3 }).optional() }))
-const contentSchema = z.strictObject({ backup: z.unknown(), flags: flagsSchema })
+const contentSchema = z.strictObject({ backup: z.unknown(), flags: z.unknown() })
 const aad = new TextEncoder().encode('vocabulary-trainer/sync/v1')
 export const validateEnvelope = (value: unknown) => envelopeSchema.parse(value)
 function encode(bytes: Uint8Array) {
@@ -47,8 +43,5 @@ export async function decryptSync(value: unknown, secret: string) {
   }
   const parsed = contentSchema.parse(JSON.parse(new TextDecoder().decode(plaintext)))
   const backup = validateBackup(parsed.backup)
-  const cards = new Set(backup.cards.map(card => card.id))
-  if (new Set(parsed.flags.map(flag => flag.id)).size !== parsed.flags.length ||
-      parsed.flags.some(flag => !cards.has(flag.id))) throw new Error('카드 상태 참조 오류')
-  return { data: backup, flags: parsed.flags }
+  return { data: backup, flags: validateFlags(parsed.flags, backup) }
 }

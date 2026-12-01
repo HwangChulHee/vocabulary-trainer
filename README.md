@@ -25,6 +25,8 @@ PC·모바일 자동 테스트는 `npx playwright install chromium` 실행 후 `
 
 설정 → 데이터 → JSON 가져오기에서 카탈로그 또는 앱 백업을 선택합니다. PDF에서 등록한 개인용 카탈로그는 작업 공간의 `.private/catalog.json`에 있습니다. 학습 기록은 IndexedDB에 저장되며 같은 카드 ID가 여러 단어장에 속할 때 일정을 공유합니다. 정답을 보려면 Space, 평가하려면 1–4 또는 공개 후 Space(Good), 취소하려면 Ctrl+Z, 종료하려면 Esc를 누릅니다.
 
+JSON 백업에는 북마크와 학습 보류도 포함됩니다. 이전 JSON 백업과 카탈로그도 가져올 수 있습니다. 앱에 새 버전이 준비되면 학습과 저장을 마친 뒤 **업데이트 후 다시 열기**를 선택하세요.
+
 ## GitHub Pages
 
 이 저장소의 Settings → Pages → Build and deployment → Source에서 **GitHub Actions**를 선택합니다. 코드가 `main`에 올라간 뒤 Actions의 **Deploy Pages**를 실행합니다. 배포가 성공하면 [Vocabulary Trainer](https://hwangchulhee.github.io/vocabulary-trainer/)에서 열 수 있습니다. [GitHub Pages 공식 안내](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages)
@@ -32,6 +34,8 @@ PC·모바일 자동 테스트는 `npx playwright install chromium` 실행 후 `
 ## PC·모바일 동기화
 
 마지막 카드를 평가하거나 학습을 종료하면 동기화를 시도합니다. 오프라인에서 저장한 평가는 다시 연결되면 전송합니다. 단어장에서 북마크와 보류를 필터링할 수 있으며, 통계의 평가별 목록도 50장씩 표시합니다.
+
+설정의 저장 대기는 복습 기록과 로컬에서 변경한 어휘·단어장·카드 상태를 구분해 표시합니다.
 
 GitHub에 로그인한 상태에서 Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token을 엽니다. Resource owner로 저장소 소유자를, Repository access에서 `HwangChulHee/vocabulary-trainer`만 선택합니다. Repository permissions에서 Contents를 **Read and write**로 설정하고 만료 기간을 지정합니다. [GitHub PAT 공식 안내](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 

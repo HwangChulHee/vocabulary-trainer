@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { State } from 'ts-fsrs'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Grade, type Review, type Vocabulary } from './model'
 import { activeRates, advance, available, deckCards, grades, interval, queue, replay, studyDay, studyProgress } from './scheduler'
-import { append, db, defaults, deviceId, editWord, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
+import { append, db, defaults, deviceId, editWord, exportBackup, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
 import { signIn, synchronize } from './sync'
 import './styles.css'
 
@@ -12,6 +12,51 @@ type Page = keyof typeof pages
 type Mode = 'scheduled'|'free'|'missed'
 const gradeNames = ['Again', 'Hard', 'Good', 'Easy']
 const wordPageSize = 50
+const workerRegistration = import.meta.env.PROD && 'serviceWorker' in navigator
+  ? navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js').catch(() => undefined)
+  : undefined
+
+function AppUpdate({ blocked }: { blocked: boolean }) {
+  const [waiting, setWaiting] = useState<ServiceWorker | null>(null)
+  const [applying, setApplying] = useState(false)
+  useEffect(() => {
+    let cancelled = false
+    let registration: ServiceWorkerRegistration | undefined
+    let installing: ServiceWorker | null = null
+    const check = () => setWaiting(registration?.waiting ?? null)
+    const watch = () => {
+      installing?.removeEventListener('statechange', check)
+      installing = registration?.installing ?? null
+      installing?.addEventListener('statechange', check)
+      check()
+    }
+    const checkOnFocus = () => { void registration?.update().catch(() => undefined) }
+    void workerRegistration?.then(result => {
+      if (cancelled || !result) return
+      registration = result
+      registration.addEventListener('updatefound', watch)
+      navigator.serviceWorker.addEventListener('controllerchange', check)
+      addEventListener('focus', checkOnFocus)
+      watch()
+    })
+    return () => {
+      cancelled = true
+      registration?.removeEventListener('updatefound', watch)
+      installing?.removeEventListener('statechange', check)
+      if (registration) navigator.serviceWorker.removeEventListener('controllerchange', check)
+      removeEventListener('focus', checkOnFocus)
+    }
+  }, [])
+  if (!waiting) return null
+  return <div className="notice" role="status">
+    {blocked ? '새 버전이 준비됐습니다. 학습과 저장을 마치면 적용할 수 있습니다.' : '새 버전이 준비됐습니다.'}
+    <button disabled={blocked || applying} onClick={() => {
+      setApplying(true)
+      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true })
+      waiting.postMessage('activate-update')
+    }}>{applying ? '업데이트 중…' : '업데이트 후 다시 열기'}</button>
+  </div>
+}
 function Pagination({ label, page, count, change }: { label: string; page: number; count: number; change: (page: number) => void }) {
   if (count <= 1) return null
   return <nav className="actions" aria-label={label}>
@@ -217,7 +262,8 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const [mode, setMode] = useState<Mode>('scheduled')
   const [session, setSession] = useState<string[]>([])
   const [revealed, setRevealed] = useState(false)
-  const [last, setLast] = useState<Extract<Review, {type:'rate'}>>()
+  const sessionNumber = useRef(0)
+  const [last, setLast] = useState<{ event: RatingEvent; session: number }>()
   const [busy, setBusy] = useState(false)
   const [syncStatus, setSyncStatus] = useState('')
   const [syncing, setSyncing] = useState(false)
@@ -225,14 +271,15 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const syncAfterStudy = useRef(false)
   const writeInProgress = useRef(false)
   const [message, setMessage] = useState('')
-  const [progress, setProgress] = useState({ pending: 0, last: '' })
+  const [progress, setProgress] = useState({ pending: 0, pendingChanges: 0, last: '' })
   const [now, setNow] = useState(new Date())
 
   async function refresh() {
-    const [backup, options, cardFlags, pending, sync] = await Promise.all([
-      snapshot(), db.preferences.get('preferences'), db.flags.toArray(), db.outbox.count(), db.meta.get('last-sync')
+    const [backup, options, cardFlags, pending, pendingChanges, sync] = await Promise.all([
+      snapshot(), db.preferences.get('preferences'), db.flags.toArray(), db.outbox.count(),
+      db.pendingChanges.count(), db.meta.get('last-sync')
     ])
-    setData(backup); setPrefs(options ?? defaults); setFlags(cardFlags); setProgress({ pending, last: sync?.value ?? '' })
+    setData(backup); setPrefs(options ?? defaults); setFlags(cardFlags); setProgress({ pending, pendingChanges, last: sync?.value ?? '' })
     setNow(new Date())
   }
   async function run(action: () => Promise<unknown>) {
@@ -308,32 +355,37 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const rates = useMemo(() => activeRates(data.reviews).filter(e => e.type === 'rate'), [data.reviews])
   const flag = flags.find(item => item.id === card?.id)
   const start = (nextMode: Mode, ids?: string[]) => {
+    sessionNumber.current++
     const missed = new Map(rates.map(e => [e.cardId, e.rating]))
     const pool = available(data, flags, deck)
     setMode(nextMode); setRevealed(false)
     setSession(ids ?? (nextMode === 'scheduled' ? due.ids : pool.filter(c => nextMode === 'free' || missed.get(c.id) === 1).map(c => c.id)))
   }
   const step = () => { setSession(old => old.slice(1)); setRevealed(false) }
-  const end = () => { setSession([]); setRevealed(false); void sync(true) }
+  const end = () => { sessionNumber.current++; setSession([]); setRevealed(false); void sync(true) }
   async function rate(rating: Grade) {
     if (!card || !revealed) return
     await run(async () => {
       const event = { eventId: crypto.randomUUID(), cardId: card.id, deviceId: await deviceId(),
         reviewedAt: new Date().toISOString(), mode: mode === 'scheduled' ? 'scheduled' : 'custom',
         type: 'rate', rating, schedulerVersion: '5.4.2', configVersion: config.id } as const
-      await append(event, config); setLast(event); step()
+      await append(event, config); setLast({ event, session: sessionNumber.current }); step()
       if (session.length === 1) void sync(true)
     })
   }
   async function undo() {
     if (!last) return
+    const target = last.event
     await run(async () => {
-      await append({ type: 'undo', cardId: last.cardId, deviceId: last.deviceId, mode: last.mode, schedulerVersion: last.schedulerVersion, configVersion: last.configVersion, eventId: crypto.randomUUID(),
-        reviewedAt: new Date(Math.max(Date.now(), Date.parse(last.reviewedAt) + 1)).toISOString(),
-        targetEventId: last.eventId }, data.configs.find(item => item.id === last.configVersion) ?? config)
-      setMode(last.mode === 'scheduled' ? 'scheduled' : mode === 'scheduled' ? 'free' : mode)
-      setSession(old => [last.cardId, ...old.filter(id => id !== last.cardId)])
-      setLast(undefined); setRevealed(false)
+      await append({ type: 'undo', cardId: target.cardId, deviceId: target.deviceId, mode: target.mode, schedulerVersion: target.schedulerVersion, configVersion: target.configVersion, eventId: crypto.randomUUID(),
+        reviewedAt: new Date(Math.max(Date.now(), Date.parse(target.reviewedAt) + 1)).toISOString(),
+        targetEventId: target.eventId }, data.configs.find(item => item.id === target.configVersion) ?? config)
+      if (last.session === sessionNumber.current) {
+        setSession(old => [target.cardId, ...old.filter(id => id !== target.cardId)])
+        setRevealed(false)
+      }
+      setLast(undefined)
+      void sync(true)
     })
   }
   useEffect(() => {
@@ -353,8 +405,8 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     .flatMap(d => [<option key={d.id} value={d.id}>{'　'.repeat(depth)}{d.name}</option>, ...deckOptions(d.id, depth + 1)])
   const deckPicker = <select aria-label="단어장 선택" value={deck} onChange={e => { setDeck(e.target.value); setWordPage(0); setSelected('') }}>
     <option value="">전체 단어장</option>{deckOptions(null)}</select>
-  const exportData = () => {
-    const href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+  const exportData = async () => {
+    const href = URL.createObjectURL(new Blob([JSON.stringify(await exportBackup(), null, 2)], { type: 'application/json' }))
     const link = document.createElement('a'); link.href = href; link.download = 'vocabulary-backup.json'; link.click()
     setTimeout(() => URL.revokeObjectURL(href), 1000)
   }
@@ -395,9 +447,10 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
       {!card && <nav>{Object.entries(pages).map(([id,label]) => <a key={id} href={'#' + id} aria-current={page === id ? 'page' : undefined}>{label}</a>)}</nav>}
     </aside>
     <main>
+      <AppUpdate blocked={session.length > 0 || busy || syncing}/>
       {message && <div className="notice" role="status">{message}<button onClick={() => setMessage('')}>닫기</button></div>}
       {card && word ? <>
-        <header className="heading"><div><small>{mode === 'scheduled' ? '정규 학습' : mode === 'free' ? '자유 학습' : '오답 집중'}</small><h1>학습</h1></div><button onClick={end}>종료</button></header>
+        <header className="heading"><div><small>{mode === 'scheduled' ? '정규 학습' : mode === 'free' ? '자유 학습' : '오답 집중'}</small><h1>학습</h1></div><button disabled={busy} onClick={end}>종료</button></header>
         <article className="panel flashcard">
           <div className="row"><span>{session.length}장 남음</span><button aria-pressed={Boolean(flag?.bookmarked)} onClick={() => void run(() => updateFlags(card.id, { bookmarked: !flag?.bookmarked }))}>{flag?.bookmarked ? '★' : '☆'} 북마크</button></div>
           <div className="prompt"><small>{word.partOfSpeech}</small><h2>{reverse ? word.meanings.join(' · ') : word.text}</h2>
@@ -406,7 +459,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
             <div className="grades">{grades.map((grade, i) => <button key={grade} disabled={busy} onClick={() => void rate(grade)}>
               {gradeNames[i]}{mode === 'scheduled' && <small>{interval(now, advance(states.get(card.id)!, grade, now, config).due)}</small>}
             </button>)}</div></> : <button className="primary wide" onClick={() => setRevealed(true)}>정답 보기</button>}
-          <div className="actions"><button onClick={step}>건너뛰기</button><button disabled={busy} onClick={() => void run(async () => {
+          <div className="actions"><button disabled={busy} onClick={step}>건너뛰기</button><button disabled={busy} onClick={() => void run(async () => {
             await updateFlags(card.id, { suspended: true }); step()
           })}>학습 보류</button>{last && <button disabled={busy} onClick={() => void undo()}>평가 취소</button>}</div>
         </article>
@@ -494,12 +547,16 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
               <label><input type="checkbox" checked={prefs.examples} onChange={e => void update({ examples: e.target.checked })}/> 예문 표시</label>
             </div>
           </section>
-          <section className="panel"><h2>데이터</h2><div className="actions"><button onClick={exportData}>JSON 내보내기</button>
+          <section className="panel"><h2>데이터</h2><div className="actions"><button disabled={busy} onClick={() => void run(exportData)}>JSON 내보내기</button>
             <label>JSON 가져오기<input type="file" accept=".json,application/json" onChange={event => {
               const file = event.target.files?.[0]; event.target.value = ''
               if (file) void run(async () => {
                 const payload = JSON.parse(await file.text())
-                await importData(payload && typeof payload === 'object' && 'reviews' in payload ? validateBackup(payload) : validateCatalog(payload))
+                if (payload && typeof payload === 'object' && 'backup' in payload) {
+                  await importData(validateBackup(payload.backup), true, db, payload.flags)
+                } else {
+                  await importData(payload && typeof payload === 'object' && 'reviews' in payload ? validateBackup(payload) : validateCatalog(payload))
+                }
                 setMessage('JSON 가져오기 완료')
               })
             }}/></label></div>
@@ -515,7 +572,8 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
             </details>
           </section>
           <section className="panel"><h2>GitHub 동기화</h2>
-            <p>저장 대기 {progress.pending}건 · 최근 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
+            <p>저장 대기 {progress.pending + progress.pendingChanges}건 (복습 {progress.pending} · 어휘·카드 상태 {progress.pendingChanges})</p>
+            <p>최근 성공 {progress.last ? new Date(progress.last).toLocaleString('ko-KR') : '—'}</p>
             <div className="actions">
               <button className="primary" disabled={busy || syncing} onClick={() => void sync()}>{syncing ? '동기화 중…' : '동기화'}</button>
               <button disabled={busy || syncing} onClick={onLogout}>로그아웃</button>
@@ -528,7 +586,3 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   </div>
 }
 createRoot(document.getElementById('root')!).render(<App />)
-
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  void navigator.serviceWorker.register(import.meta.env.BASE_URL + 'sw.js').catch(() => undefined)
-}

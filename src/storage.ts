@@ -1,8 +1,8 @@
 import Dexie, { type EntityTable } from 'dexie'
-import { defaultConfig, emptyCatalog, normalize, validateBackup, type Backup, type Catalog, type Config, type Review } from './model'
+import { defaultConfig, emptyCatalog, normalize, validateBackup, validateFlags, type Backup, type Catalog, type Config, type Flags, type Review } from './model'
 
-export type Flags = { id: string; suspended?: boolean; bookmarked?: boolean; updatedAt?: string
-  suspendedAt?: string; bookmarkedAt?: string }
+export type { Flags } from './model'
+type PendingChange = { kind: 'vocabulary' | 'cards' | 'decks' | 'flags'; id: string }
 export type Preferences = { id: 'preferences'; retention: number; newLimit: number; reviewLimit: number;
   theme: 'light'|'dark'|'system'; pronunciation: boolean; examples: boolean }
 
@@ -13,6 +13,7 @@ export class TrainerDB extends Dexie {
   collections!: EntityTable<Catalog & { id: string }, 'id'>
   reviews!: EntityTable<Review, 'eventId'>
   outbox!: EntityTable<{eventId: string}, 'eventId'>
+  pendingChanges!: Dexie.Table<PendingChange, [PendingChange['kind'], string]>
   configs!: EntityTable<Config, 'id'>
   flags!: EntityTable<Flags, 'id'>
   preferences!: EntityTable<Preferences, 'id'>
@@ -22,6 +23,7 @@ export class TrainerDB extends Dexie {
     super(name)
     this.version(1).stores({ collections: 'id', reviews: 'eventId,cardId,reviewedAt',
       outbox: 'eventId', configs: 'id', flags: 'id', preferences: 'id', meta: 'id' })
+    this.version(2).stores({ pendingChanges: '[kind+id]' })
   }
 }
 
@@ -85,8 +87,19 @@ export async function snapshot(database = db): Promise<Backup> {
       configs: stableUnion([defaultConfig], await database.configs.toArray(), c => c.id) }
   })
 }
-export async function importData(input: Catalog | Backup, pending = true, database = db) {
-  await database.transaction('rw', [database.collections, database.reviews, database.configs, database.outbox], async () => {
+export async function exportBackup(database = db) {
+  return database.transaction('r', [database.collections, database.reviews, database.configs, database.flags], async () =>
+    ({ backup: await snapshot(database), flags: await database.flags.toArray() }))
+}
+
+function changedIds(before: {id: string}[], after: {id: string}[]) {
+  const previous = new Map(before.map(row => [row.id, row]))
+  return after.filter(row => canonicalJson(row) !== canonicalJson(previous.get(row.id))).map(row => row.id)
+}
+
+export async function importData(input: Catalog | Backup, pending = true, database = db, flags: unknown = []) {
+  await database.transaction('rw', [database.collections, database.reviews, database.configs, database.outbox,
+    database.flags, database.pendingChanges], async () => {
     const { reviews, configs, ...old } = await snapshot(database)
     const incomingReviews = 'reviews' in input ? input.reviews : []
     const incomingConfigs = 'configs' in input ? input.configs : []
@@ -94,12 +107,20 @@ export async function importData(input: Catalog | Backup, pending = true, databa
       reviews: stableUnion(reviews, incomingReviews, e => e.eventId),
       configs: stableUnion(configs, incomingConfigs, c => c.id) })
     const { reviews: records, configs: versions, ...collection } = merged
+    const previousFlags = await database.flags.toArray()
+    const mergedFlags = mergeFlags(previousFlags, validateFlags(flags, merged))
     await database.collections.put({ ...collection, id: 'local' })
     await database.configs.bulkPut(versions)
     await database.reviews.bulkPut(records)
+    await database.flags.bulkPut(mergedFlags)
     if (pending) {
       const existing = new Set(reviews.map(event => event.eventId))
       await database.outbox.bulkPut(incomingReviews.filter(e => !existing.has(e.eventId)).map(e => ({ eventId: e.eventId })))
+      const changes: PendingChange[] = changedIds(previousFlags, mergedFlags).map(id => ({ kind: 'flags', id }))
+      for (const kind of ['vocabulary', 'cards', 'decks'] as const) {
+        changes.push(...changedIds(old[kind], collection[kind]).map(id => ({ kind, id })))
+      }
+      await database.pendingChanges.bulkPut(changes)
     }
   })
 }
@@ -122,7 +143,7 @@ export async function deviceId(database = db) {
   })
 }
 export async function editWord(id: string, text: string, meanings: string[]) {
-  await db.transaction('rw', db.collections, async () => {
+  await db.transaction('rw', [db.collections, db.pendingChanges], async () => {
     const data = await db.collections.get('local')
     if (!data) throw new Error('단어장이 없습니다.')
     const { id: collectionId, ...catalog } = data
@@ -131,6 +152,7 @@ export async function editWord(id: string, text: string, meanings: string[]) {
     } : word)
     validateBackup({ ...catalog, vocabulary, reviews: [], configs: [defaultConfig] })
     await db.collections.put({ ...catalog, vocabulary, id: collectionId })
+    await db.pendingChanges.put({ kind: 'vocabulary', id })
   })
 }
 
@@ -154,7 +176,7 @@ export function mergeFlags(remote: Flags[], local: Flags[]) {
 }
 
 export async function updateFlags(id: string, patch: Pick<Flags, 'suspended' | 'bookmarked'>) {
-  await db.transaction('rw', db.flags, async () => {
+  await db.transaction('rw', [db.flags, db.pendingChanges], async () => {
     const previous = await db.flags.get(id)
     const updatedAt = new Date().toISOString()
     const next = { ...previous, ...patch, id, updatedAt }
@@ -163,11 +185,12 @@ export async function updateFlags(id: string, patch: Pick<Flags, 'suspended' | '
     if (next.bookmarked !== undefined) next.bookmarkedAt = patch.bookmarked !== undefined
       ? updatedAt : previous?.bookmarkedAt ?? previous?.updatedAt ?? '1970-01-01T00:00:00.000Z'
     await db.flags.put(next)
+    await db.pendingChanges.put({ kind: 'flags', id })
   })
 }
 
 export async function applySync(remote: Backup, remoteFlags: Flags[]) {
-  await db.transaction('rw', [db.collections, db.reviews, db.configs, db.outbox, db.flags, db.meta], async () => {
+  await db.transaction('rw', [db.collections, db.reviews, db.configs, db.outbox, db.flags, db.meta, db.pendingChanges], async () => {
     const local = await snapshot()
     const merged = validateBackup({ ...mergeCatalog(remote, local, true),
       reviews: stableUnion(remote.reviews, local.reviews, e => e.eventId),
@@ -176,8 +199,20 @@ export async function applySync(remote: Backup, remoteFlags: Flags[]) {
     await db.collections.put({ ...collection, id: 'local' })
     await db.reviews.bulkPut(reviews)
     await db.configs.bulkPut(configs)
-    await db.flags.bulkPut(mergeFlags(remoteFlags, await db.flags.toArray()))
+    const flags = mergeFlags(remoteFlags, await db.flags.toArray())
+    await db.flags.bulkPut(flags)
     await db.outbox.bulkDelete(remote.reviews.map(e => e.eventId))
+    const pending = await db.pendingChanges.toArray()
+    if (pending.length) {
+      const unconfirmed = {
+        vocabulary: new Set(changedIds(remote.vocabulary, merged.vocabulary)),
+        cards: new Set(changedIds(remote.cards, merged.cards)),
+        decks: new Set(changedIds(remote.decks, merged.decks)),
+        flags: new Set(changedIds(remoteFlags, flags))
+      }
+      await db.pendingChanges.bulkDelete(pending.filter(row => !unconfirmed[row.kind].has(row.id))
+        .map(row => [row.kind, row.id]))
+    }
     await db.meta.put({ id: 'last-sync', value: new Date().toISOString() })
   })
 }
