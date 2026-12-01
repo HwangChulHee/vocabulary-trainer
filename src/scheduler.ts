@@ -53,12 +53,11 @@ export function available(data: Backup, flags: Flags[], deck: string) {
   return data.cards.filter(card => card.status === 'active' && active.has(card.vocabularyId) &&
     !suspended.has(card.id) && (!allowed || allowed.has(card.id)))
 }
-export function queue(data: Backup, flags: Flags[], deck: string, prefs: Preferences, now: Date) {
-  const states = replay(data)
+export function queue(data: Backup, flags: Flags[], deck: string, prefs: Preferences, now: Date,
+  states = replay(data), today = studyDay(now),
+  prior = replay({ ...data, reviews: data.reviews.filter(event => studyDay(event.reviewedAt) < today) })) {
   const pool = available(data, flags, deck).map(card => ({ entry: card, state: states.get(card.id)! }))
     .sort((a, b) => a.state.due.getTime() - b.state.due.getTime())
-  const today = studyDay(now)
-  const prior = replay({ ...data, reviews: data.reviews.filter(event => studyDay(event.reviewedAt) < today) })
   const studied = new Set(activeRates(data.reviews).filter(e => e.type === 'rate' && e.mode === 'scheduled' &&
     studyDay(e.reviewedAt) === today).map(e => e.cardId))
   const used = (state: State) => [...studied].filter(id => prior.get(id)?.state === state).length

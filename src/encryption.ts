@@ -7,7 +7,8 @@ const base64 = z.string().regex(/^[A-Za-z0-9_-]+$/)
 const envelopeSchema = z.strictObject({ version: z.literal(1), algorithm: z.literal('AES-256-GCM'),
   salt: base64.length(22), iv: base64.length(16), ciphertext: base64.min(22) })
 const flagsSchema = z.array(z.strictObject({ id: z.uuid(), suspended: z.boolean().optional(),
-  bookmarked: z.boolean().optional(), updatedAt: z.iso.datetime({ precision: 3 }).optional() }))
+  bookmarked: z.boolean().optional(), updatedAt: z.iso.datetime({ precision: 3 }).optional(),
+  bookmarkedAt: z.iso.datetime({ precision: 3 }).optional(), suspendedAt: z.iso.datetime({ precision: 3 }).optional() }))
 const contentSchema = z.strictObject({ backup: z.unknown(), flags: flagsSchema })
 const aad = new TextEncoder().encode('vocabulary-trainer/sync/v1')
 export const validateEnvelope = (value: unknown) => envelopeSchema.parse(value)

@@ -37,4 +37,6 @@ data/vocabulary/a.json 등 표제어 첫 문자 기준(기타 other.json), data/
 
 ## 암호화 동기화 형식
 
+카드의 북마크와 학습 보류는 각각 bookmarkedAt과 suspendedAt을 기준으로 병합한다. 기존 데이터에 개별 수정 시각이 없으면 해당 상태의 updatedAt을 사용한다. 이전 앱 버전을 열어 둔 기기는 리로드한 뒤 동기화한다.
+
 data/sync.encrypted.json은 version, algorithm, salt, iv, ciphertext로 구성된다. 복호화한 데이터는 기존 백업과 카드별 flags 배열을 담는다. flags는 카드 ID, 북마크, 보류와 최종 수정 시각을 담고 최신 수정 시각을 우선한다. 과거 평문 파일은 초기 마이그레이션 입력으로 지원한다.

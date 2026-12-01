@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createEmptyCard, State } from 'ts-fsrs'
 import { defaultConfig, type Backup, type Review } from '../src/model'
 import { advance, replay, queue, studyDay, studyProgress } from '../src/scheduler'
-import { append, db, defaults, importData, snapshot, TrainerDB } from '../src/storage'
+import { append, db, defaults, importData, mergeFlags, snapshot, TrainerDB } from '../src/storage'
 import { mergeRemoteData, restoreFromGitHub, reviewPath, synchronize } from '../src/sync'
 import { decryptSync, encryptSync, encryptedPath } from '../src/encryption'
 
@@ -24,6 +24,20 @@ const data: Backup = { schemaVersion: 1, vocabulary: [{
   reviews: [], configs: [defaultConfig] }
 const event = { eventId: crypto.randomUUID(), deviceId: crypto.randomUUID(), cardId, reviewedAt: at,
   configVersion: 'default', schedulerVersion: '5.4.2', type: 'rate', rating: 3, mode: 'scheduled' } as const
+
+test('independent card flags merge across devices and survive encryption', async () => {
+  const later = new Date(date.getTime() + 1000).toISOString()
+  const newest = new Date(date.getTime() + 2000).toISOString()
+  const bookmarked = { id: cardId, bookmarked: true, updatedAt: at }
+  const suspended = { id: cardId, suspended: true, updatedAt: later, suspendedAt: later }
+  const flags = mergeFlags([bookmarked], [suspended])
+  assert.deepEqual(mergeFlags([suspended], [bookmarked]), flags)
+  assert.deepEqual(flags, [{ id: cardId, bookmarked: true, bookmarkedAt: at, suspended: true, suspendedAt: later, updatedAt: later }])
+  const cleared = mergeFlags(flags, [{ id: cardId, bookmarked: false, updatedAt: newest }])
+  assert.equal(cleared[0].bookmarked, false)
+  assert.equal(cleared[0].suspended, true)
+  assert.deepEqual((await decryptSync(await encryptSync(data, cleared, 'test secret'), 'test secret')).flags, cleared)
+})
 
 test('FSRS steps, graduation and relearning', () => {
   const initial = createEmptyCard(date)

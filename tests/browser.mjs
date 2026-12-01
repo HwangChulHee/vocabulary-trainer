@@ -2,7 +2,7 @@ import { chromium } from 'playwright'
 import { preview } from 'vite'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { encryptSync, encryptedPath } from '../src/encryption.ts'
+import { decryptSync, encryptSync, encryptedPath } from '../src/encryption.ts'
 
 const server = await preview({ preview: { host: 'localhost', port: 4173, strictPort: true } })
 const address = server.resolvedUrls.local[0]
@@ -24,7 +24,22 @@ const catalog = {
 }
 const expectedPat = 'fake_token_for_browser_tests'
 const expectedPassword = 'browser-test-password'
-const envelope = await encryptSync({ ...catalog, reviews: [], configs: [{ id: 'default', retention: 0.9 }] }, [], expectedPassword)
+const extraCards = Array.from({ length: 51 }, (_, index) => {
+  const text = 'practice-' + index
+  const word = { ...catalog.vocabulary[0], id: randomUUID(), text, normalizedText: text }
+  const card = { ...catalog.cards[0], id: randomUUID(), vocabularyId: word.id }
+  catalog.vocabulary.push(word)
+  catalog.cards.push(card)
+  catalog.decks[0].cardIds.push(card.id)
+  return card
+})
+const deviceId = randomUUID()
+const reviews = extraCards.map(card => ({
+  eventId: randomUUID(), cardId: card.id, reviewedAt: date, deviceId, mode: 'custom', type: 'rate',
+  rating: 1, schedulerVersion: '5.4.2', configVersion: 'default'
+}))
+const envelope = await encryptSync({ ...catalog, reviews, configs: [{ id: 'default', retention: 0.9 }] },
+  extraCards.map(card => ({ id: card.id, suspended: true })), expectedPassword)
 async function login(page, token, password) {
   await page.getByLabel('GitHub PAT').fill(token)
   await page.getByLabel('암호화 비밀번호').fill(password)
@@ -38,18 +53,35 @@ try {
     let page = await context.newPage()
     page.setDefaultTimeout(12_000)
     const errors = []
+    let head = 0
+    let remoteEnvelope = envelope
+    let stagedEnvelope
+    let latestUpload
     page.on('pageerror', error => errors.push(error.message))
     await context.route('https://api.github.com/repos/HwangChulHee/vocabulary-trainer**', async route => {
       const request = route.request()
       const path = new URL(request.url()).pathname.split('/vocabulary-trainer')[1]
-      assert.equal(request.method(), 'GET')
       if (request.headers().authorization !== 'Bearer ' + expectedPat) return route.fulfill({ status: 401 })
+      if (request.method() === 'POST' && path === '/git/trees') {
+        stagedEnvelope = JSON.parse(request.postDataJSON().tree[0].content)
+        return route.fulfill({ json: { sha: 'tree-' + (head + 1) } })
+      }
+      if (request.method() === 'POST' && path === '/git/commits') {
+        return route.fulfill({ json: { sha: 'head-' + (head + 1) } })
+      }
+      if (request.method() === 'PATCH' && path === '/git/refs/heads/main') {
+        assert.equal(request.postDataJSON().force, false)
+        latestUpload = await decryptSync(stagedEnvelope, expectedPassword)
+        remoteEnvelope = stagedEnvelope
+        return route.fulfill({ json: { object: { sha: 'head-' + (++head) } } })
+      }
+      assert.equal(request.method(), 'GET')
       if (!path) return route.fulfill({ json: { permissions: { push: true } } })
-      if (path === '/git/ref/heads/main') return route.fulfill({ json: { object: { sha: 'head' } } })
-      if (path === '/git/commits/head') return route.fulfill({ json: { sha: 'head', tree: { sha: 'tree' } } })
-      if (path === '/git/trees/tree') return route.fulfill({ json: { truncated: false, tree: [{ path: encryptedPath, sha: 'encrypted', type: 'blob' }] } })
-      assert.equal(path, '/git/blobs/encrypted')
-      return route.fulfill({ json: { encoding: 'base64', content: Buffer.from(JSON.stringify(envelope)).toString('base64') } })
+      if (path === '/git/ref/heads/main') return route.fulfill({ json: { object: { sha: 'head-' + head } } })
+      if (path === '/git/commits/head-' + head) return route.fulfill({ json: { sha: 'head-' + head, tree: { sha: 'tree-' + head } } })
+      if (path === '/git/trees/tree-' + head) return route.fulfill({ json: { truncated: false, tree: [{ path: encryptedPath, sha: 'encrypted-' + head, type: 'blob' }] } })
+      assert.equal(path, '/git/blobs/encrypted-' + head)
+      return route.fulfill({ json: { encoding: 'base64', content: Buffer.from(JSON.stringify(remoteEnvelope)).toString('base64') } })
     })
     await page.goto(address + '#words')
     await page.waitForFunction(async () => Boolean(await navigator.serviceWorker.getRegistration()?.then(registration => registration?.active)))
@@ -69,9 +101,15 @@ try {
     await page.getByRole('textbox', { name: '단어 검색' }).fill('lantern')
     await page.getByRole('button', { name: /lantern/ }).click()
     await page.locator('.meaning').getByText('휴대용 등', { exact: true }).waitFor()
+    await page.getByRole('button', { name: '북마크', exact: true }).click()
+    await page.getByRole('button', { name: '북마크 해제' }).waitFor()
+    await page.getByLabel('단어 상태').selectOption('bookmarked')
+    await page.getByRole('button', { name: /lantern.*북마크/ }).waitFor()
+    await page.getByLabel('단어 상태').selectOption('suspended')
+    await page.getByText('0개 어휘', { exact: true }).waitFor()
     await page.getByRole('link', { name: '홈', exact: true }).click()
     const progress = page.getByRole('heading', { name: '어휘 진도' }).locator('..').locator('..')
-    assert.match(await progress.innerText(), /전체 어휘\s+1개/)
+    assert.match(await progress.innerText(), /전체 어휘\s+52개/)
     assert.match(await progress.innerText(), /외운 어휘\s+0개/)
     await page.getByRole('button', { name: '학습 시작' }).click()
     await page.getByRole('button', { name: '정답 보기' }).click()
@@ -79,12 +117,25 @@ try {
     await page.getByRole('button', { name: /Good.*10분/ }).click()
     await page.getByRole('button', { name: '평가 취소' }).click()
     await page.getByRole('button', { name: '정답 보기' }).click()
+    const finalUpload = page.waitForResponse(response => response.request().method() === 'PATCH' &&
+      latestUpload?.data.reviews.some(event => event.cardId === cardId && event.rating === 4))
     await page.getByRole('button', { name: /Easy/ }).click()
-    await page.getByRole('link', { name: '통계' }).click()
-    await page.getByText(/1회 평가 · 1장 학습/).waitFor()
+    await finalUpload
+    await page.getByRole('link', { name: '설정' }).click()
+    await page.getByText(/복습 기록 .*건 저장/).waitFor()
+    assert.ok(latestUpload.data.reviews.some(event => event.cardId === cardId && event.rating === 4))
+    await page.getByRole('link', { name: '홈', exact: true }).click()
     assert.match(await progress.innerText(), /학습한 어휘\s+1개/)
     assert.match(await progress.innerText(), /외운 어휘\s+1개/)
+    await page.getByRole('link', { name: '통계' }).click()
+    await page.getByText(/1회 평가 · 1장 학습/).waitFor()
     const ratings = page.locator('#scheduled-rating-list')
+    const customRatings = page.locator('#custom-rating-list')
+    assert.equal(await customRatings.getByRole('listitem').count(), 50)
+    await customRatings.getByRole('button', { name: '다음 페이지' }).click()
+    assert.equal(await customRatings.getByRole('listitem').count(), 1)
+    await customRatings.getByRole('button', { name: '이전 페이지' }).click()
+    assert.equal(await customRatings.getByRole('listitem').count(), 50)
     const scheduled = ratings.locator('..')
     await scheduled.getByRole('button', { name: /Good/ }).click()
     await ratings.getByText('해당 평가를 받은 카드가 없습니다.').waitFor()

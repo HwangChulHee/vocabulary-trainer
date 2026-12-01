@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { State } from 'ts-fsrs'
 import { defaultConfig, emptyCatalog, validateBackup, validateCatalog, type Backup, type Grade, type Review, type Vocabulary } from './model'
-import { activeRates, advance, available, grades, interval, queue, replay, studyDay, studyProgress } from './scheduler'
+import { activeRates, advance, available, deckCards, grades, interval, queue, replay, studyDay, studyProgress } from './scheduler'
 import { append, db, defaults, deviceId, editWord, importData, snapshot, updateFlags, type Flags, type Preferences } from './storage'
 import { signIn, synchronize } from './sync'
 import './styles.css'
@@ -12,6 +12,14 @@ type Page = keyof typeof pages
 type Mode = 'scheduled'|'free'|'missed'
 const gradeNames = ['Again', 'Hard', 'Good', 'Easy']
 const wordPageSize = 50
+function Pagination({ label, page, count, change }: { label: string; page: number; count: number; change: (page: number) => void }) {
+  if (count <= 1) return null
+  return <nav className="actions" aria-label={label}>
+    <button disabled={page === 0} onClick={() => change(page - 1)}>이전 페이지</button>
+    <span aria-live="polite">{page + 1} / {count}</span>
+    <button disabled={page === count - 1} onClick={() => change(page + 1)}>다음 페이지</button>
+  </nav>
+}
 function route(): Page {
   const value = location.hash.slice(1)
   return Object.hasOwn(pages, value) ? value as Page : 'home'
@@ -57,23 +65,27 @@ function RatingLists({ events, data, mode, onWord }: {
   events: RatingEvent[]; data: Backup; mode: Review['mode']; onWord: (id: string) => void
 }) {
   const [selectedGrade, setSelectedGrade] = useState<Grade>(1)
+  const [ratingPage, setRatingPage] = useState(0)
+  const list = useRef<HTMLDivElement>(null)
   const latest = new Map(events.map(event => [event.cardId, event.eventId]))
   const latestEvents = events.filter(event => latest.get(event.cardId) === event.eventId)
   const cards = new Map(data.cards.map(card => [card.id, card]))
   const words = new Map(data.vocabulary.map(word => [word.id, word]))
   const selectedEvents = latestEvents.filter(event => event.rating === selectedGrade).reverse()
+  const pageCount = Math.max(1, Math.ceil(selectedEvents.length / wordPageSize))
+  const currentPage = Math.min(ratingPage, pageCount - 1)
   return <>
     <p>목록은 카드별 마지막 평가 기준입니다. 버튼의 평가 횟수는 누적입니다.</p>
     <div className="grades" role="group" aria-label="평가별 카드 목록">
       {grades.map((grade, i) => <button key={grade} type="button" aria-pressed={selectedGrade === grade}
-        aria-controls={mode + '-rating-list'} onClick={() => setSelectedGrade(grade)}>
+        aria-controls={mode + '-rating-list'} onClick={() => { setSelectedGrade(grade); setRatingPage(0) }}>
         {gradeNames[i]}<small>{latestEvents.filter(event => event.rating === grade).length}장 · {events.filter(event => event.rating === grade).length}회</small>
       </button>)}
     </div>
-    <div id={mode + '-rating-list'} className="rating-list wordlist">
+    <div ref={list} id={mode + '-rating-list'} className="rating-list wordlist">
       <h3>{gradeNames[selectedGrade - 1]} 카드</h3>
       {selectedEvents.length === 0 ? <p>해당 평가를 받은 카드가 없습니다.</p> : <ul>
-        {selectedEvents.map(event => {
+        {selectedEvents.slice(currentPage * wordPageSize, (currentPage + 1) * wordPageSize).map(event => {
           const card = cards.get(event.cardId)
           const word = card && words.get(card.vocabularyId)
           if (!card || !word) return null
@@ -84,6 +96,8 @@ function RatingLists({ events, data, mode, onWord }: {
           </button></li>
         })}
       </ul>}
+      <Pagination label={gradeNames[selectedGrade - 1] + ' 카드 페이지'} page={currentPage} count={pageCount}
+        change={next => { setRatingPage(next); list.current?.scrollIntoView({ block: 'start' }) }}/>
     </div>
   </>
 }
@@ -195,6 +209,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const [deck, setDeck] = useState('')
   const [query, setQuery] = useState('')
   const [wordPage, setWordPage] = useState(0)
+  const [wordFilter, setWordFilter] = useState<'all' | 'bookmarked' | 'suspended'>('all')
   const wordList = useRef<HTMLElement>(null)
   const [wordHistory, setWordHistory] = useState<string[]>([])
   const selected = wordHistory.at(-1)
@@ -207,6 +222,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
   const [syncStatus, setSyncStatus] = useState('')
   const [syncing, setSyncing] = useState(false)
   const syncInProgress = useRef(false)
+  const syncAfterStudy = useRef(false)
   const writeInProgress = useRef(false)
   const [message, setMessage] = useState('')
   const [progress, setProgress] = useState({ pending: 0, last: '' })
@@ -227,8 +243,11 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     catch (error) { setMessage(error instanceof Error ? error.message : '요청 처리에 실패했습니다.') }
     finally { writeInProgress.current = false; setBusy(false) }
   }
-  async function sync() {
-    if (syncInProgress.current) return
+  async function sync(afterStudy = false) {
+    if (syncInProgress.current) {
+      if (afterStudy) syncAfterStudy.current = true
+      return
+    }
     if (!navigator.onLine) {
       setSyncStatus('오프라인입니다. 연결되면 다시 동기화합니다.')
       return
@@ -255,6 +274,10 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     } finally {
       syncInProgress.current = false
       setSyncing(false)
+      if (syncAfterStudy.current) {
+        syncAfterStudy.current = false
+        void sync()
+      }
     }
   }
   useEffect(() => {
@@ -273,13 +296,16 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     return () => { clearInterval(timer); removeEventListener('online', attempt); removeEventListener('focus', attempt) }
     // The submitted PAT defines this sync session.
   }, [connection])
-  const states = replay(data)
-  const due = queue(data, flags, deck, prefs, now)
+  const states = useMemo(() => replay(data), [data])
+  const today = studyDay(now)
+  const prior = useMemo(() => replay({ ...data, reviews: data.reviews.filter(event => studyDay(event.reviewedAt) < today) }), [data, today])
+  const due = useMemo(() => queue(data, flags, deck, prefs, now, states, today, prior),
+    [data, flags, deck, prefs, now, states, today, prior])
   const card = data.cards.find(item => item.id === session[0])
   const word = data.vocabulary.find(item => item.id === card?.vocabularyId)
   const detail = data.vocabulary.find(item => item.id === selected)
   const config = { id: prefs.retention === .9 ? 'default' : 'retention-' + prefs.retention, retention: prefs.retention }
-  const rates = activeRates(data.reviews).filter(e => e.type === 'rate')
+  const rates = useMemo(() => activeRates(data.reviews).filter(e => e.type === 'rate'), [data.reviews])
   const flag = flags.find(item => item.id === card?.id)
   const start = (nextMode: Mode, ids?: string[]) => {
     const missed = new Map(rates.map(e => [e.cardId, e.rating]))
@@ -288,7 +314,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     setSession(ids ?? (nextMode === 'scheduled' ? due.ids : pool.filter(c => nextMode === 'free' || missed.get(c.id) === 1).map(c => c.id)))
   }
   const step = () => { setSession(old => old.slice(1)); setRevealed(false) }
-  const end = () => { setSession([]); setRevealed(false); void sync() }
+  const end = () => { setSession([]); setRevealed(false); void sync(true) }
   async function rate(rating: Grade) {
     if (!card || !revealed) return
     await run(async () => {
@@ -296,6 +322,7 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
         reviewedAt: new Date().toISOString(), mode: mode === 'scheduled' ? 'scheduled' : 'custom',
         type: 'rate', rating, schedulerVersion: '5.4.2', configVersion: config.id } as const
       await append(event, config); setLast(event); step()
+      if (session.length === 1) void sync(true)
     })
   }
   async function undo() {
@@ -331,9 +358,29 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
     const link = document.createElement('a'); link.href = href; link.download = 'vocabulary-backup.json'; link.click()
     setTimeout(() => URL.revokeObjectURL(href), 1000)
   }
-  const filteredIds = new Set(available(data, [], deck).map(c => c.vocabularyId))
-  const words = data.vocabulary.filter(w => filteredIds.has(w.id) && [w.text, ...w.meanings, w.pronunciation.ko, ...w.tags]
-    .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
+  const flagsByCard = useMemo(() => new Map(flags.map(entry => [entry.id, entry])), [flags])
+  const wordFlags = useMemo(() => {
+    const allowed = deck ? deckCards(data, deck) : null
+    const result = new Map<string, { bookmarked: boolean; suspended: boolean }>()
+    for (const card of data.cards) {
+      if (card.status === 'archived' || (allowed && !allowed.has(card.id))) continue
+      const previous = result.get(card.vocabularyId)
+      const entry = flagsByCard.get(card.id)
+      result.set(card.vocabularyId, {
+        bookmarked: Boolean(previous?.bookmarked || entry?.bookmarked),
+        suspended: Boolean(previous?.suspended || entry?.suspended || card.status === 'suspended')
+      })
+    }
+    return result
+  }, [data, deck, flagsByCard])
+  const words = useMemo(() => {
+    const search = query.trim().toLowerCase()
+    return data.vocabulary.filter(w => {
+      const entry = wordFlags.get(w.id)
+      return w.status === 'active' && entry && (wordFilter === 'all' || entry[wordFilter]) &&
+        [w.text, ...w.meanings, w.pronunciation.ko, ...w.tags].join(' ').toLowerCase().includes(search)
+    })
+  }, [data.vocabulary, wordFlags, wordFilter, query])
   const pageCount = Math.max(1, Math.ceil(words.length / wordPageSize))
   const currentWordPage = Math.min(wordPage, pageCount - 1)
   const firstWord = currentWordPage * wordPageSize
@@ -380,6 +427,11 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
         </>}
         {page === 'words' && <>
           <input className="search" aria-label="단어 검색" placeholder="영어, 한국어, 발음 또는 태그 검색" value={query} onChange={e => { setQuery(e.target.value); setWordPage(0); setSelected('') }}/>
+          <select aria-label="단어 상태" value={wordFilter} onChange={e => {
+            setWordFilter(e.target.value as typeof wordFilter); setWordPage(0); setSelected('')
+          }}>
+            <option value="all">모든 상태</option><option value="bookmarked">북마크</option><option value="suspended">학습 보류</option>
+          </select>
           {detail ? <article className="panel"><button onClick={() => setSelected('')}>목록</button>
             {wordHistory.length > 1 && <button onClick={() => setWordHistory(history => history.slice(0, -1))}>이전 어휘</button>}
             <h2>{detail.text}</h2>
@@ -397,13 +449,11 @@ function Trainer({ connection, onLogout }: { connection: Credentials; onLogout: 
             }}><input name="text" aria-label="표제어" defaultValue={detail.text} required/><textarea name="meanings" aria-label="뜻" defaultValue={detail.meanings.join('\n')} required/><button>저장</button></form></details>
           </article> : <>
             <section ref={wordList} className="panel wordlist"><p aria-live="polite">{words.length}개 어휘{words.length > 0 && ` · ${firstWord + 1}–${firstWord + visibleWords.length}`}</p>
-              {visibleWords.map(w => <button key={w.id} onClick={() => setSelected(w.id)}><strong>{w.text}</strong><span>{w.meanings.join(' · ')}</span></button>)}
+              {visibleWords.map(w => <button key={w.id} onClick={() => setSelected(w.id)}><strong>{w.text}</strong><span>
+                {w.meanings.join(' · ')}{wordFlags.get(w.id)?.bookmarked && ' · 북마크'}{wordFlags.get(w.id)?.suspended && ' · 학습 보류'}
+              </span></button>)}
             </section>
-            {pageCount > 1 && <nav className="actions" aria-label="단어장 페이지">
-              <button disabled={currentWordPage === 0} onClick={() => changeWordPage(currentWordPage - 1)}>이전 페이지</button>
-              <span aria-live="polite">{currentWordPage + 1} / {pageCount}</span>
-              <button disabled={currentWordPage === pageCount - 1} onClick={() => changeWordPage(currentWordPage + 1)}>다음 페이지</button>
-            </nav>}
+            <Pagination label="단어장 페이지" page={currentWordPage} count={pageCount} change={changeWordPage}/>
           </>}
         </>}
         {page === 'stats' && <>

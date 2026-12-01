@@ -1,7 +1,8 @@
 import Dexie, { type EntityTable } from 'dexie'
 import { defaultConfig, emptyCatalog, normalize, validateBackup, type Backup, type Catalog, type Config, type Review } from './model'
 
-export type Flags = { id: string; suspended?: boolean; bookmarked?: boolean; updatedAt?: string }
+export type Flags = { id: string; suspended?: boolean; bookmarked?: boolean; updatedAt?: string
+  suspendedAt?: string; bookmarkedAt?: string }
 export type Preferences = { id: 'preferences'; retention: number; newLimit: number; reviewLimit: number;
   theme: 'light'|'dark'|'system'; pronunciation: boolean; examples: boolean }
 
@@ -134,14 +135,34 @@ export async function editWord(id: string, text: string, meanings: string[]) {
 }
 
 export function mergeFlags(remote: Flags[], local: Flags[]) {
-  return stableUnion(remote, local, row => row.id, (first, second) =>
-    (second.updatedAt ?? '') > (first.updatedAt ?? '') ? second : first)
+  return stableUnion(remote, local, row => row.id, (first, second) => {
+    if (canonicalJson(first) === canonicalJson(second)) return first
+    const merged: Flags = { id: first.id }
+    const updatedAt = (second.updatedAt ?? '') > (first.updatedAt ?? '') ? second.updatedAt : first.updatedAt
+    if (updatedAt) merged.updatedAt = updatedAt
+    for (const [field, timestamp] of [['suspended', 'suspendedAt'], ['bookmarked', 'bookmarkedAt']] as const) {
+      const left = first[field] === undefined ? '' : first[timestamp] ?? first.updatedAt ?? ''
+      const right = second[field] === undefined ? '' : second[timestamp] ?? second.updatedAt ?? ''
+      const winner = first[field] === undefined || right > left ? second : first
+      if (winner[field] === undefined) continue
+      merged[field] = winner[field]
+      // Preserve undated legacy values even when the other field has a timestamp.
+      merged[timestamp] = (winner === first ? left : right) || '1970-01-01T00:00:00.000Z'
+    }
+    return merged
+  })
 }
 
 export async function updateFlags(id: string, patch: Pick<Flags, 'suspended' | 'bookmarked'>) {
   await db.transaction('rw', db.flags, async () => {
     const previous = await db.flags.get(id)
-    await db.flags.put({ ...previous, ...patch, id, updatedAt: new Date().toISOString() })
+    const updatedAt = new Date().toISOString()
+    const next = { ...previous, ...patch, id, updatedAt }
+    if (next.suspended !== undefined) next.suspendedAt = patch.suspended !== undefined
+      ? updatedAt : previous?.suspendedAt ?? previous?.updatedAt ?? '1970-01-01T00:00:00.000Z'
+    if (next.bookmarked !== undefined) next.bookmarkedAt = patch.bookmarked !== undefined
+      ? updatedAt : previous?.bookmarkedAt ?? previous?.updatedAt ?? '1970-01-01T00:00:00.000Z'
+    await db.flags.put(next)
   })
 }
 

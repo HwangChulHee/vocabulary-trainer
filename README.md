@@ -31,6 +31,8 @@ PC·모바일 자동 테스트는 `npx playwright install chromium` 실행 후 `
 
 ## PC·모바일 동기화
 
+마지막 카드를 평가하거나 학습을 종료하면 동기화를 시도합니다. 오프라인에서 저장한 평가는 다시 연결되면 전송합니다. 단어장에서 북마크와 보류를 필터링할 수 있으며, 통계의 평가별 목록도 50장씩 표시합니다.
+
 GitHub에 로그인한 상태에서 Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token을 엽니다. Resource owner로 저장소 소유자를, Repository access에서 `HwangChulHee/vocabulary-trainer`만 선택합니다. Repository permissions에서 Contents를 **Read and write**로 설정하고 만료 기간을 지정합니다. [GitHub PAT 공식 안내](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 
 앱을 열면 로그인 화면에서 GitHub PAT와 같은 암호화 비밀번호를 입력합니다. 앱이 GitHub의 PAT 응답과 데이터 복호화를 확인한 뒤 로컬 데이터와 병합하고 학습 화면을 엽니다. 로그인 자체는 읽기 요청입니다. 연결 중에는 창에 다시 초점을 맞추거나 네트워크가 돌아올 때와 5분마다 동기화합니다. 로그인 정보는 현재 브라우저 또는 설치한 앱의 로컬 저장소에 보관합니다. 새로고침하거나 앱을 닫았다 다시 열어도 학습을 계속할 수 있습니다. 로그아웃하거나 사이트 데이터를 지우면 저장된 로그인 정보가 삭제됩니다.
